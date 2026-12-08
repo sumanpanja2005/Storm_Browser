@@ -1,48 +1,26 @@
+
 # Dependencies
 node_modules/
 
-# Build & Electron packaging outputs
+# Build files
 dist/
-dist-ssr/
-build/
+dist-electron/
 out/
-release/
-*.local
-
-# Logs
-logs/
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
+build/
 
 # Environment variables
 .env
 .env.*
-!.env.example
 
-# Cache & temp directories
-.vite/
-.cache/
-.eslintcache
-*.tsbuildinfo
+# Logs
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
 
-# OS generated files (Windows & macOS)
-Thumbs.db
-ehthumbs.db
-Desktop.ini
-$RECYCLE.BIN/
+# OS files
 .DS_Store
-*.lnk
+Thumbs.db
 
-# Editor & IDE directories
-.vscode/*
-!.vscode/extensions.json
+# IDE
+.vscode/
 .idea/
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?

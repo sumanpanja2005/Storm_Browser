@@ -3,11 +3,14 @@
 @layer base {
   :root {
     color-scheme: dark;
-    --storm-bg: #060b18;
-    --storm-surface: #0b1428;
-    --storm-border: rgba(56, 189, 248, 0.14);
-    --storm-accent: #2563eb;
-    --storm-electric: #38bdf8;
+    --storm-bg-main: #060b18;
+    --storm-bg-secondary: #10182a;
+    --storm-bg-card: #131e33;
+    --storm-accent-primary: #3478f6;
+    --storm-accent-secondary: #65a5ff;
+    --storm-text-main: #f5f7fc;
+    --storm-text-secondary: #929fb5;
+    --storm-border-subtle: #1c2842;
   }
 
   html,
@@ -17,7 +20,8 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    background-color: var(--storm-bg);
+    background-color: var(--storm-bg-main);
+    color: var(--storm-text-main);
     font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
   }
 }
@@ -31,10 +35,29 @@
   -webkit-app-region: no-drag;
 }
 
+/* Subtle custom scrollbar for browser panels and tab strip */
+.storm-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.storm-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.storm-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(146, 159, 181, 0.2);
+  border-radius: 9999px;
+}
+
+.storm-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(101, 165, 255, 0.38);
+}
+
 @keyframes stormFadeUp {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -45,23 +68,23 @@
 @keyframes stormPulseGlow {
   0%,
   100% {
-    opacity: 0.45;
+    opacity: 0.4;
     transform: scale(1);
   }
   50% {
-    opacity: 0.75;
-    transform: scale(1.04);
+    opacity: 0.7;
+    transform: scale(1.03);
   }
 }
 
 .animate-storm-fade-up {
-  animation: stormFadeUp 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: stormFadeUp 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-storm-fade-up-delayed {
-  animation: stormFadeUp 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.12s both;
+  animation: stormFadeUp 0.55s cubic-bezier(0.16, 1, 0.3, 1) 0.1s both;
 }
 
 .animate-storm-glow {
-  animation: stormPulseGlow 6s ease-in-out infinite;
+  animation: stormPulseGlow 7s ease-in-out infinite;
 }
