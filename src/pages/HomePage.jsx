@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import {
   Search,
   X,
@@ -7,7 +6,9 @@ import {
   Download,
   Settings,
   ArrowLeft,
-  Info,
+  AlertTriangle,
+  RotateCw,
+  Home,
 } from 'lucide-react';
 import stormLogo from '../assets/storm-logo.svg';
 import QuickAccess from '../components/QuickAccess';
@@ -23,7 +24,7 @@ const SECTION_PLACEHOLDERS = {
     title: 'History',
     icon: History,
     description:
-      'Browsing history and recently closed tabs will be tracked here once Chromium WebContentsView sessions are active.',
+      'Browsing history across sessions will be stored and searchable here in a later milestone.',
   },
   downloads: {
     title: 'Downloads',
@@ -40,32 +41,25 @@ const SECTION_PLACEHOLDERS = {
 };
 
 export default function HomePage({
+  viewportRef,
   activeNav,
   onSelectNav,
+  activeTab,
   searchQuery,
   onSearchQueryChange,
-  onPreviewAction,
+  onNavigate,
+  onReload,
+  onGoHome,
 }) {
-  const [previewNotice, setPreviewNotice] = useState(null);
-
   const handleSearchSubmit = (event) => {
     event.preventDefault();
     const trimmed = searchQuery.trim();
-    if (!trimmed) {
-      setPreviewNotice('Enter a search query or address to preview local input state.');
-      return;
-    }
-    onPreviewAction?.(trimmed);
-    setPreviewNotice(
-      `Visual preview only — "${trimmed}" will load via Chromium WebContentsView in the next milestone.`
-    );
+    if (!trimmed) return;
+    onNavigate?.(trimmed);
   };
 
   const handleShortcutSelect = (site) => {
-    onPreviewAction?.(site.url, site.name);
-    setPreviewNotice(
-      `Selected ${site.name} (${site.url}) — live page navigation connects in the next milestone.`
-    );
+    onNavigate?.(site.url);
   };
 
   if (activeNav !== 'home' && SECTION_PLACEHOLDERS[activeNav]) {
@@ -74,6 +68,7 @@ export default function HomePage({
 
     return (
       <main
+        ref={viewportRef}
         data-view-host="primary"
         className="storm-scrollbar relative flex flex-1 flex-col items-center justify-center overflow-y-auto bg-[#060B18] px-6 py-10"
       >
@@ -89,8 +84,69 @@ export default function HomePage({
             className="mt-6 inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#3478F6] px-4 py-2 text-xs font-medium text-[#F5F7FC] transition-colors hover:bg-[#4987F8]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Back to STORM Home
+            Return to Active Tab
           </button>
+        </div>
+      </main>
+    );
+  }
+
+  if (activeTab?.loadError) {
+    const { url, errorDescription, errorCode } = activeTab.loadError;
+    return (
+      <main
+        ref={viewportRef}
+        data-view-host="primary"
+        className="storm-scrollbar relative flex flex-1 flex-col items-center justify-center overflow-y-auto bg-[#060B18] px-6 py-10"
+      >
+        <div className="animate-storm-fade-up flex w-full max-w-lg flex-col items-center rounded-2xl border border-rose-500/25 bg-[#10182A] p-8 text-center shadow-[0_12px_36px_rgba(3,7,18,0.55)]">
+          <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-rose-500/30 bg-rose-500/10 text-rose-400">
+            <AlertTriangle className="h-5 w-5" />
+          </div>
+          <h1 className="text-lg font-semibold text-[#F5F7FC]">This site can&apos;t be reached</h1>
+          {url && (
+            <p className="mt-2 max-w-full truncate rounded-lg bg-[#060B18] px-3 py-1 text-xs text-[#65A5FF]">
+              {url}
+            </p>
+          )}
+          <p className="mt-2.5 text-xs leading-relaxed text-[#929FB5]">
+            {errorDescription} {errorCode !== undefined ? `(${errorCode})` : ''}
+          </p>
+
+          <div className="mt-6 flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onReload}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#3478F6] px-4 py-2 text-xs font-medium text-[#F5F7FC] transition-colors hover:bg-[#4987F8]"
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+              Try Again
+            </button>
+            <button
+              type="button"
+              onClick={onGoHome}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[#1C2842] bg-[#131E33] px-4 py-2 text-xs font-medium text-[#F5F7FC] transition-colors hover:border-[#3478F6]/40"
+            >
+              <Home className="h-3.5 w-3.5" />
+              STORM Home
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  // When a live website is active in WebContentsView, keep the host surface clean underneath it.
+  if (activeTab && !activeTab.isHome) {
+    return (
+      <main
+        ref={viewportRef}
+        data-view-host="primary"
+        className="relative flex flex-1 flex-col items-center justify-center overflow-hidden bg-[#060B18]"
+      >
+        <div className="flex flex-col items-center gap-2 text-center text-xs text-[#929FB5]">
+          <span className="h-2 w-2 animate-pulse rounded-full bg-[#3478F6]" />
+          <span>{activeTab.isLoading ? 'Loading page...' : activeTab.url}</span>
         </div>
       </main>
     );
@@ -98,6 +154,7 @@ export default function HomePage({
 
   return (
     <main
+      ref={viewportRef}
       data-view-host="primary"
       className="storm-scrollbar relative flex flex-1 flex-col items-center overflow-y-auto bg-[#060B18] px-6 py-10 sm:py-12"
     >
@@ -158,22 +215,6 @@ export default function HomePage({
             </button>
           </div>
         </form>
-
-        {/* Non-navigating UI preview feedback */}
-        {previewNotice && (
-          <div className="mt-4 inline-flex max-w-2xl items-center gap-2 rounded-xl border border-[#3478F6]/25 bg-[#10182A] px-3.5 py-2 text-xs text-[#929FB5]">
-            <Info className="h-3.5 w-3.5 shrink-0 text-[#65A5FF]" />
-            <span className="truncate">{previewNotice}</span>
-            <button
-              type="button"
-              onClick={() => setPreviewNotice(null)}
-              aria-label="Dismiss preview message"
-              className="ml-1 cursor-pointer text-[#929FB5] hover:text-[#F5F7FC]"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </div>
-        )}
 
         {/* Quick Access Grid */}
         <div className="animate-storm-fade-up-delayed mt-10 flex w-full justify-center">

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ShieldAlert, X } from 'lucide-react';
 import TitleBar from './components/TitleBar';
 import TabBar from './components/TabBar';
 import NavigationToolbar from './components/NavigationToolbar';
@@ -6,20 +7,39 @@ import Sidebar from './components/Sidebar';
 import AIAssistantPanel from './components/AIAssistantPanel';
 import HomePage from './pages/HomePage';
 
-const INITIAL_TABS = [
-  { id: 'tab-1', title: 'STORM Home', address: '', searchQuery: '', isHome: true },
-  { id: 'tab-2', title: 'New Tab', address: '', searchQuery: '', isHome: true },
+const FALLBACK_TABS = [
+  {
+    id: 'tab-1',
+    title: 'STORM Home',
+    url: '',
+    favicon: '',
+    isHome: true,
+    isLoading: false,
+    canGoBack: false,
+    canGoForward: false,
+    loadError: null,
+    isActive: true,
+  },
 ];
 
 export default function App() {
   const [appInfo, setAppInfo] = useState(null);
-  const [tabs, setTabs] = useState(INITIAL_TABS);
+  const [tabs, setTabs] = useState(FALLBACK_TABS);
   const [activeTabId, setActiveTabId] = useState('tab-1');
+  const [addressInput, setAddressInput] = useState('');
+  const [searchQueries, setSearchQueries] = useState({});
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [activeNav, setActiveNav] = useState('home');
   const [isAiOpen, setIsAiOpen] = useState(false);
-  const nextTabCounter = useRef(3);
+  const [isToolbarMenuOpen, setIsToolbarMenuOpen] = useState(false);
+  const [navigationAlert, setNavigationAlert] = useState(null);
 
+  const viewportRef = useRef(null);
+  const browserAPI = window.stormAPI?.browser;
+
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) || tabs[0];
+
+  // Fetch system info & initial Electron tab state, and subscribe to live WebContentsView updates
   useEffect(() => {
     let mounted = true;
 
@@ -27,63 +47,151 @@ export default function App() {
       window.stormAPI
         .getAppInfo()
         .then((info) => {
-          if (mounted) {
-            setAppInfo(info);
-          }
+          if (mounted) setAppInfo(info);
         })
         .catch(() => {});
     }
 
+    if (!browserAPI) {
+      return () => {
+        mounted = false;
+      };
+    }
+
+    browserAPI
+      .getTabs()
+      .then((state) => {
+        if (!mounted || !state?.tabs?.length) return;
+        setTabs(state.tabs);
+        setActiveTabId(state.activeTabId || state.tabs[0].id);
+      })
+      .catch(() => {});
+
+    const unsubscribe = browserAPI.onStateChanged((state) => {
+      if (!mounted || !state?.tabs?.length) return;
+      setTabs(state.tabs);
+      if (state.activeTabId) {
+        setActiveTabId(state.activeTabId);
+      }
+    });
+
     return () => {
       mounted = false;
+      unsubscribe();
     };
-  }, []);
+  }, [browserAPI]);
 
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) || tabs[0];
+  // Keep the address bar synchronized when switching tabs or when Chromium navigates/redirects
+  useEffect(() => {
+    setAddressInput(activeTab?.url || '');
+  }, [activeTab?.id, activeTab?.url]);
 
-  const handleNewTab = () => {
-    const newId = `tab-${nextTabCounter.current}`;
-    nextTabCounter.current += 1;
-    const newTab = {
-      id: newId,
-      title: 'New Tab',
-      address: '',
-      searchQuery: '',
-      isHome: true,
+  // Measure the exact browser content viewport and sync WebContentsView bounds to Main Process
+  const syncViewportBounds = useCallback(() => {
+    if (!browserAPI?.setViewBounds || !viewportRef.current) return;
+    const rect = viewportRef.current.getBoundingClientRect();
+    browserAPI
+      .setViewBounds({
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      })
+      .catch(() => {});
+  }, [browserAPI]);
+
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element || !browserAPI?.setViewBounds) return undefined;
+
+    syncViewportBounds();
+
+    const observer = new ResizeObserver(() => {
+      syncViewportBounds();
+    });
+    observer.observe(element);
+    window.addEventListener('resize', syncViewportBounds);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', syncViewportBounds);
     };
-    setTabs((prev) => [...prev, newTab]);
-    setActiveTabId(newId);
+  }, [browserAPI, syncViewportBounds, activeNav, navigationAlert]);
+
+  // Temporarily hide WebContentsView when non-home sidebar overlays or toolbar dropdowns are open
+  useEffect(() => {
+    if (!browserAPI?.setViewsSuppressed) return;
+    const shouldSuppress = activeNav !== 'home' || isToolbarMenuOpen;
+    browserAPI.setViewsSuppressed(shouldSuppress).catch(() => {});
+  }, [browserAPI, activeNav, isToolbarMenuOpen]);
+
+  const handleNewTab = async () => {
+    setNavigationAlert(null);
     setActiveNav('home');
-  };
-
-  const handleSelectTab = (tabId) => {
-    setActiveTabId(tabId);
-    setActiveNav('home');
-  };
-
-  const handleCloseTab = (tabId) => {
-    if (tabs.length === 1) {
-      const replacementId = `tab-${nextTabCounter.current}`;
-      nextTabCounter.current += 1;
-      setTabs([{ id: replacementId, title: 'New Tab', address: '', searchQuery: '', isHome: true }]);
-      setActiveTabId(replacementId);
-      return;
-    }
-
-    const closingIndex = tabs.findIndex((t) => t.id === tabId);
-    const remaining = tabs.filter((t) => t.id !== tabId);
-
-    setTabs(remaining);
-    if (tabId === activeTabId && remaining.length > 0) {
-      const nextIndex = Math.min(closingIndex, remaining.length - 1);
-      setActiveTabId(remaining[nextIndex].id);
+    if (browserAPI) {
+      await browserAPI.createTab();
     }
   };
 
-  const updateActiveTabField = (patch) => {
-    setTabs((prev) =>
-      prev.map((tab) => (tab.id === activeTab.id ? { ...tab, ...patch } : tab))
-    );
+  const handleSelectTab = async (tabId) => {
+    setNavigationAlert(null);
+    setActiveNav('home');
+    if (browserAPI) {
+      await browserAPI.switchTab(tabId);
+    } else {
+      setActiveTabId(tabId);
+    }
+  };
+
+  const handleCloseTab = async (tabId) => {
+    setNavigationAlert(null);
+    if (browserAPI) {
+      await browserAPI.closeTab(tabId);
+    }
+  };
+
+  const handleNavigate = async (rawInput) => {
+    const target = typeof rawInput === 'string' ? rawInput.trim() : '';
+    if (!target) return;
+
+    setNavigationAlert(null);
+    setActiveNav('home');
+
+    if (browserAPI) {
+      const result = await browserAPI.navigate(target);
+      if (result && !result.ok) {
+        setNavigationAlert(result.error || 'Unable to navigate to that address.');
+      }
+    }
+  };
+
+  const handleGoBack = async () => {
+    setNavigationAlert(null);
+    if (browserAPI) {
+      await browserAPI.goBack();
+    }
+  };
+
+  const handleGoForward = async () => {
+    setNavigationAlert(null);
+    if (browserAPI) {
+      await browserAPI.goForward();
+    }
+  };
+
+  const handleReload = async () => {
+    setNavigationAlert(null);
+    if (browserAPI) {
+      await browserAPI.reload();
+    }
+  };
+
+  const handleGoHome = async () => {
+    setNavigationAlert(null);
+    setActiveNav('home');
+    if (browserAPI) {
+      await browserAPI.goHome();
+    }
   };
 
   const handleSelectNav = (navId) => {
@@ -91,6 +199,12 @@ export default function App() {
     if (!isSidebarOpen) {
       setIsSidebarOpen(true);
     }
+  };
+
+  const activeSearchQuery = searchQueries[activeTab?.id] ?? '';
+  const setActiveSearchQuery = (value) => {
+    if (!activeTab?.id) return;
+    setSearchQueries((prev) => ({ ...prev, [activeTab.id]: value }));
   };
 
   return (
@@ -106,14 +220,17 @@ export default function App() {
       />
 
       <NavigationToolbar
-        addressValue={activeTab.address}
-        onAddressChange={(value) => updateActiveTabField({ address: value })}
-        onAddressSubmit={(value) => {
-          const trimmed = value.trim();
-          if (trimmed) {
-            updateActiveTabField({ address: trimmed });
-          }
-        }}
+        addressValue={addressInput}
+        onAddressChange={setAddressInput}
+        onAddressSubmit={handleNavigate}
+        canGoBack={Boolean(activeTab?.canGoBack)}
+        canGoForward={Boolean(activeTab?.canGoForward)}
+        isLoading={Boolean(activeTab?.isLoading)}
+        isHome={Boolean(activeTab?.isHome)}
+        onGoBack={handleGoBack}
+        onGoForward={handleGoForward}
+        onReload={handleReload}
+        onGoHome={handleGoHome}
         isSidebarOpen={isSidebarOpen}
         onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
         isAiOpen={isAiOpen}
@@ -121,7 +238,28 @@ export default function App() {
         activeNav={activeNav}
         onSelectNav={handleSelectNav}
         onNewTab={handleNewTab}
+        onMenuOpenChange={setIsToolbarMenuOpen}
       />
+
+      {navigationAlert && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-500/25 bg-[#12192D] px-4 py-2 text-xs text-amber-200"
+        >
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
+            <span>{navigationAlert}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNavigationAlert(null)}
+            aria-label="Dismiss security notice"
+            className="cursor-pointer rounded p-0.5 text-[#929FB5] hover:bg-[#1C2842] hover:text-[#F5F7FC]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar
@@ -133,11 +271,15 @@ export default function App() {
         />
 
         <HomePage
+          viewportRef={viewportRef}
           activeNav={activeNav}
           onSelectNav={setActiveNav}
-          searchQuery={activeTab.searchQuery}
-          onSearchQueryChange={(value) => updateActiveTabField({ searchQuery: value })}
-          onPreviewAction={(value) => updateActiveTabField({ address: value })}
+          activeTab={activeTab}
+          searchQuery={activeSearchQuery}
+          onSearchQueryChange={setActiveSearchQuery}
+          onNavigate={handleNavigate}
+          onReload={handleReload}
+          onGoHome={handleGoHome}
         />
 
         <AIAssistantPanel

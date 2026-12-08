@@ -1,28 +1,25 @@
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { app, BrowserWindow, WebContentsView, ipcMain, session } = require('electron');
+const { TabManager } = require('./tabManager');
 
 const isDev = process.env.NODE_ENV === 'development';
 const DEV_SERVER_URL = 'http://localhost:5173';
 const DIST_INDEX_PATH = path.join(__dirname, '..', 'dist', 'index.html');
 const DIST_INDEX_URL = pathToFileURL(DIST_INDEX_PATH).href;
+const CHROME_TOP_OFFSET_PX = 132; // TitleBar (44) + TabBar (40) + NavigationToolbar (48)
+const TAB_ID_PATTERN = /^tab-\d+$/;
+const MAX_URL_INPUT_LENGTH = 8192;
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
 
-/**
- * Reserved architecture state for future WebContentsView integration.
- * Tabs and live web content views will attach to mainWindow.contentView in a later milestone.
- */
-const viewHostConfig = {
-  supported: typeof WebContentsView === 'function',
-  chromeTopOffsetPx: 44,
-  activeViewCount: 0,
-};
+/** @type {TabManager | null} */
+let tabManager = null;
 
 /**
  * Verify that an IPC message originated from the trusted application UI window.
- * Prevents untrusted origins or frames from invoking main-process handlers.
+ * Prevents untrusted origins, remote WebContentsViews, or subframes from invoking privileged handlers.
  */
 function isTrustedSender(event) {
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -44,6 +41,16 @@ function isTrustedSender(event) {
   }
 }
 
+function assertTrustedSender(event) {
+  if (!isTrustedSender(event)) {
+    throw new Error('Unauthorized IPC sender');
+  }
+}
+
+function isValidTabId(tabId) {
+  return typeof tabId === 'string' && TAB_ID_PATTERN.test(tabId);
+}
+
 /**
  * Determine whether a navigation URL belongs to the trusted application shell UI.
  */
@@ -60,12 +67,11 @@ function isTrustedShellUrl(targetUrl) {
 }
 
 /**
- * Compute reserved content bounds below the custom browser titlebar
- * for future WebContentsView placement.
+ * Compute default viewport bounds below TitleBar + TabBar + NavigationToolbar.
  */
 function getReservedViewportBounds(win) {
   const [width, height] = win.getContentSize();
-  const y = viewHostConfig.chromeTopOffsetPx;
+  const y = Math.min(CHROME_TOP_OFFSET_PX, height);
   return {
     x: 0,
     y,
@@ -83,8 +89,8 @@ function configureSessionSecurity() {
   });
 
   const cspPolicy = isDev
-    ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' http://localhost:5173 ws://localhost:5173; object-src 'none'; frame-src 'none';"
-    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-src 'none';";
+    ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; font-src 'self'; connect-src 'self' http://localhost:5173 ws://localhost:5173; object-src 'none'; frame-src 'none';"
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-src 'none';";
 
   defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({
@@ -94,6 +100,12 @@ function configureSessionSecurity() {
       },
     });
   });
+}
+
+function emitBrowserState(state) {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('storm:browser-state-changed', state);
+  }
 }
 
 function createMainWindow() {
@@ -117,6 +129,8 @@ function createMainWindow() {
     },
   });
 
+  tabManager = new TabManager(mainWindow, emitBrowserState);
+
   // Block popups and untrusted navigations in the application shell UI window.
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
@@ -139,6 +153,9 @@ function createMainWindow() {
 
   mainWindow.webContents.on('did-finish-load', () => {
     console.log('[STORM] Renderer did-finish-load:', mainWindow?.webContents.getURL());
+    if (tabManager) {
+      emitBrowserState(tabManager.getState());
+    }
   });
 
   mainWindow.webContents.on('console-message', (details) => {
@@ -168,10 +185,26 @@ function createMainWindow() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('storm:window-maximized-changed', mainWindow.isMaximized());
     }
+    if (tabManager) {
+      tabManager.reclampBounds();
+    }
   };
+
+  mainWindow.on('resize', () => {
+    if (tabManager) {
+      tabManager.reclampBounds();
+    }
+  });
 
   mainWindow.on('maximize', emitMaximizeState);
   mainWindow.on('unmaximize', emitMaximizeState);
+
+  mainWindow.on('close', () => {
+    if (tabManager) {
+      tabManager.destroyAll();
+      tabManager = null;
+    }
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -186,9 +219,7 @@ function createMainWindow() {
 
 function registerIpcHandlers() {
   ipcMain.handle('storm:get-app-info', (event) => {
-    if (!isTrustedSender(event)) {
-      throw new Error('Unauthorized IPC sender');
-    }
+    assertTrustedSender(event);
 
     return {
       name: 'STORM Browser',
@@ -207,23 +238,19 @@ function registerIpcHandlers() {
         sandbox: true,
       },
       webContentsView: {
-        supported: viewHostConfig.supported,
+        supported: typeof WebContentsView === 'function',
         reservedBounds: mainWindow ? getReservedViewportBounds(mainWindow) : null,
       },
     };
   });
 
   ipcMain.handle('storm:ping', (event) => {
-    if (!isTrustedSender(event)) {
-      throw new Error('Unauthorized IPC sender');
-    }
+    assertTrustedSender(event);
     return { ok: true, timestamp: Date.now() };
   });
 
   ipcMain.handle('storm:window-is-maximized', (event) => {
-    if (!isTrustedSender(event)) {
-      throw new Error('Unauthorized IPC sender');
-    }
+    assertTrustedSender(event);
     return mainWindow ? mainWindow.isMaximized() : false;
   });
 
@@ -244,6 +271,88 @@ function registerIpcHandlers() {
   ipcMain.on('storm:window-close', (event) => {
     if (!isTrustedSender(event) || !mainWindow) return;
     mainWindow.close();
+  });
+
+  // Browser tab & WebContentsView IPC handlers
+  ipcMain.handle('storm:browser-get-tabs', (event) => {
+    assertTrustedSender(event);
+    return tabManager ? tabManager.getState() : { tabs: [], activeTabId: null };
+  });
+
+  ipcMain.handle('storm:browser-create-tab', (event) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false, error: 'Tab manager unavailable.' };
+    const created = tabManager.createTab({ activate: true });
+    return { ok: Boolean(created), tab: created, state: tabManager.getState() };
+  });
+
+  ipcMain.handle('storm:browser-close-tab', (event, tabId) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false, error: 'Tab manager unavailable.' };
+    if (!isValidTabId(tabId)) return { ok: false, error: 'Invalid tab ID.' };
+    return tabManager.closeTab(tabId);
+  });
+
+  ipcMain.handle('storm:browser-switch-tab', (event, tabId) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false, error: 'Tab manager unavailable.' };
+    if (!isValidTabId(tabId)) return { ok: false, error: 'Invalid tab ID.' };
+    return tabManager.switchTab(tabId);
+  });
+
+  ipcMain.handle('storm:browser-navigate', (event, urlInput) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false, error: 'Tab manager unavailable.' };
+    if (typeof urlInput !== 'string' || urlInput.length > MAX_URL_INPUT_LENGTH) {
+      return { ok: false, error: 'Invalid URL input.' };
+    }
+    return tabManager.navigateTab(urlInput);
+  });
+
+  ipcMain.handle('storm:browser-go-back', (event) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false };
+    return tabManager.goBack();
+  });
+
+  ipcMain.handle('storm:browser-go-forward', (event) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false };
+    return tabManager.goForward();
+  });
+
+  ipcMain.handle('storm:browser-reload', (event) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false };
+    return tabManager.reloadTab();
+  });
+
+  ipcMain.handle('storm:browser-go-home', (event) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false };
+    return tabManager.goHome();
+  });
+
+  ipcMain.handle('storm:browser-set-view-bounds', (event, bounds) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false };
+    if (
+      !bounds ||
+      typeof bounds !== 'object' ||
+      !Number.isFinite(bounds.x) ||
+      !Number.isFinite(bounds.y) ||
+      !Number.isFinite(bounds.width) ||
+      !Number.isFinite(bounds.height)
+    ) {
+      return { ok: false, error: 'Invalid bounds arguments.' };
+    }
+    return tabManager.updateViewBounds(bounds);
+  });
+
+  ipcMain.handle('storm:browser-set-views-suppressed', (event, suppressed) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false };
+    return tabManager.setViewsSuppressed(Boolean(suppressed));
   });
 }
 

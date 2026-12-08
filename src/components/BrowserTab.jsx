@@ -1,10 +1,59 @@
-import { Globe, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Globe, Loader2, X } from 'lucide-react';
 import stormLogo from '../assets/storm-logo.svg';
 
 export default function BrowserTab({ tab, isActive, onSelect, onClose }) {
+  const [faviconFailed, setFaviconFailed] = useState(false);
+
+  useEffect(() => {
+    setFaviconFailed(false);
+  }, [tab.favicon]);
+
   const handleClose = (event) => {
     event.stopPropagation();
     onClose(tab.id);
+  };
+
+  const renderLeadingIcon = () => {
+    if (tab.isLoading) {
+      return (
+        <Loader2
+          data-testid="tab-loading-spinner"
+          className="h-3.5 w-3.5 shrink-0 animate-spin text-[#65A5FF]"
+        />
+      );
+    }
+
+    if (tab.isHome) {
+      return (
+        <img
+          src={stormLogo}
+          alt=""
+          className="h-3.5 w-3.5 shrink-0 rounded-sm"
+          draggable={false}
+        />
+      );
+    }
+
+    if (tab.favicon && !faviconFailed) {
+      return (
+        <img
+          src={tab.favicon}
+          alt=""
+          onError={() => setFaviconFailed(true)}
+          className="h-3.5 w-3.5 shrink-0 rounded-sm object-contain"
+          draggable={false}
+        />
+      );
+    }
+
+    return (
+      <Globe
+        className={`h-3.5 w-3.5 shrink-0 ${
+          isActive ? 'text-[#65A5FF]' : 'text-[#929FB5]/80 group-hover:text-[#65A5FF]'
+        }`}
+      />
+    );
   };
 
   return (
@@ -30,20 +79,7 @@ export default function BrowserTab({ tab, isActive, onSelect, onClose }) {
       )}
 
       <div className="flex min-w-0 items-center gap-2">
-        {tab.isHome ? (
-          <img
-            src={stormLogo}
-            alt=""
-            className="h-3.5 w-3.5 shrink-0 rounded-sm"
-            draggable={false}
-          />
-        ) : (
-          <Globe
-            className={`h-3.5 w-3.5 shrink-0 ${
-              isActive ? 'text-[#65A5FF]' : 'text-[#929FB5]/80 group-hover:text-[#65A5FF]'
-            }`}
-          />
-        )}
+        {renderLeadingIcon()}
         <span className="truncate font-medium">{tab.title}</span>
       </div>
 

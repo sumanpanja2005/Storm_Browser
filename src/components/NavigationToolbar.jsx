@@ -11,21 +11,32 @@ import {
   Plus,
   Sparkles,
   Settings,
+  Home,
 } from 'lucide-react';
 import AddressBar from './AddressBar';
 import AIButton from './AIButton';
 
-function ToolbarIconButton({ icon: Icon, label, isActive = false, onClick, className = '' }) {
+function ToolbarIconButton({
+  icon: Icon,
+  label,
+  isActive = false,
+  disabled = false,
+  onClick,
+  className = '',
+}) {
   return (
     <button
       type="button"
+      disabled={disabled}
       onClick={onClick}
       aria-label={label}
       title={label}
-      className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-all duration-150 ${
-        isActive
-          ? 'bg-[#3478F6]/15 text-[#65A5FF]'
-          : 'text-[#929FB5] hover:bg-[#131E33] hover:text-[#F5F7FC]'
+      className={`flex h-8 w-8 items-center justify-center rounded-lg transition-all duration-150 ${
+        disabled
+          ? 'cursor-not-allowed text-[#929FB5]/35'
+          : isActive
+            ? 'cursor-pointer bg-[#3478F6]/15 text-[#65A5FF]'
+            : 'cursor-pointer text-[#929FB5] hover:bg-[#131E33] hover:text-[#F5F7FC]'
       } ${className}`}
     >
       <Icon className="h-4 w-4" />
@@ -37,6 +48,14 @@ export default function NavigationToolbar({
   addressValue,
   onAddressChange,
   onAddressSubmit,
+  canGoBack,
+  canGoForward,
+  isLoading,
+  isHome,
+  onGoBack,
+  onGoForward,
+  onReload,
+  onGoHome,
   isSidebarOpen,
   onToggleSidebar,
   isAiOpen,
@@ -44,26 +63,26 @@ export default function NavigationToolbar({
   activeNav,
   onSelectNav,
   onNewTab,
+  onMenuOpenChange,
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [isReloadingAnim, setIsReloadingAnim] = useState(false);
   const menuRef = useRef(null);
+
+  const setMenuVisible = (nextOpen) => {
+    setMenuOpen(nextOpen);
+    onMenuOpenChange?.(nextOpen);
+  };
 
   useEffect(() => {
     if (!menuOpen) return undefined;
     const handleClickOutside = (event) => {
       if (menuRef.current && !menuRef.current.contains(event.target)) {
-        setMenuOpen(false);
+        setMenuVisible(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [menuOpen]);
-
-  const handleVisualReload = () => {
-    setIsReloadingAnim(true);
-    setTimeout(() => setIsReloadingAnim(false), 450);
-  };
 
   return (
     <div className="relative z-20 flex h-12 w-full shrink-0 items-center gap-2 border-b border-[#1C2842] bg-[#10182A] px-3">
@@ -78,13 +97,30 @@ export default function NavigationToolbar({
 
         <div className="mx-1 h-4 w-px bg-[#1C2842]" />
 
-        <ToolbarIconButton icon={ArrowLeft} label="Back (Visual placeholder)" onClick={() => {}} />
-        <ToolbarIconButton icon={ArrowRight} label="Forward (Visual placeholder)" onClick={() => {}} />
+        <ToolbarIconButton
+          icon={ArrowLeft}
+          label="Back"
+          disabled={!canGoBack}
+          onClick={onGoBack}
+        />
+        <ToolbarIconButton
+          icon={ArrowRight}
+          label="Forward"
+          disabled={!canGoForward}
+          onClick={onGoForward}
+        />
         <ToolbarIconButton
           icon={RotateCw}
-          label="Reload (Visual placeholder)"
-          onClick={handleVisualReload}
-          className={isReloadingAnim ? '[&_svg]:rotate-180 [&_svg]:transition-transform [&_svg]:duration-300' : ''}
+          label="Reload"
+          disabled={isHome}
+          onClick={onReload}
+          className={isLoading ? '[&_svg]:animate-spin text-[#65A5FF]' : ''}
+        />
+        <ToolbarIconButton
+          icon={Home}
+          label="STORM Home"
+          isActive={isHome && activeNav === 'home'}
+          onClick={onGoHome}
         />
       </div>
 
@@ -94,6 +130,7 @@ export default function NavigationToolbar({
           value={addressValue}
           onChange={onAddressChange}
           onSubmit={onAddressSubmit}
+          isLoading={isLoading}
         />
       </div>
 
@@ -127,7 +164,7 @@ export default function NavigationToolbar({
             icon={MoreVertical}
             label="Browser menu"
             isActive={menuOpen}
-            onClick={() => setMenuOpen((prev) => !prev)}
+            onClick={() => setMenuVisible(!menuOpen)}
           />
 
           {menuOpen && (
@@ -136,19 +173,19 @@ export default function NavigationToolbar({
                 type="button"
                 onClick={() => {
                   onNewTab();
-                  setMenuOpen(false);
+                  setMenuVisible(false);
                 }}
                 className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-[#F5F7FC] transition-colors hover:bg-[#131E33]"
               >
                 <Plus className="h-3.5 w-3.5 text-[#65A5FF]" />
-                New Visual Tab
+                New Tab
               </button>
 
               <button
                 type="button"
                 onClick={() => {
                   onToggleSidebar();
-                  setMenuOpen(false);
+                  setMenuVisible(false);
                 }}
                 className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-[#F5F7FC] transition-colors hover:bg-[#131E33]"
               >
@@ -160,7 +197,7 @@ export default function NavigationToolbar({
                 type="button"
                 onClick={() => {
                   onToggleAi();
-                  setMenuOpen(false);
+                  setMenuVisible(false);
                 }}
                 className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-[#F5F7FC] transition-colors hover:bg-[#131E33]"
               >
@@ -174,7 +211,7 @@ export default function NavigationToolbar({
                 type="button"
                 onClick={() => {
                   onSelectNav('settings');
-                  setMenuOpen(false);
+                  setMenuVisible(false);
                 }}
                 className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-[#929FB5] transition-colors hover:bg-[#131E33] hover:text-[#F5F7FC]"
               >
