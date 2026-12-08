@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="stormBg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f2350" />
+      <stop offset="100%" stop-color="#071024" />
+    </linearGradient>
+    <linearGradient id="stormBolt" x1="18" y1="12" x2="46" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60a5fa" />
+      <stop offset="50%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#2563eb" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#stormBg)" stroke="#38bdf8" stroke-opacity="0.32" stroke-width="1.5" />
+  <path d="M36.5 13L19.5 34.5H31.5L27.5 51L44.5 29.5H32.5L36.5 13Z" fill="url(#stormBolt)" />
+</svg>
