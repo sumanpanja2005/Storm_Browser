@@ -12,6 +12,7 @@ import {
   Sparkles,
   Settings,
   Home,
+  X,
 } from 'lucide-react';
 import AddressBar from './AddressBar';
 import AIButton from './AIButton';
@@ -48,6 +49,7 @@ export default function NavigationToolbar({
   addressValue,
   onAddressChange,
   onAddressSubmit,
+  onAddressReset,
   canGoBack,
   canGoForward,
   isLoading,
@@ -55,6 +57,7 @@ export default function NavigationToolbar({
   onGoBack,
   onGoForward,
   onReload,
+  onStopLoading,
   onGoHome,
   isSidebarOpen,
   onToggleSidebar,
@@ -110,11 +113,11 @@ export default function NavigationToolbar({
           onClick={onGoForward}
         />
         <ToolbarIconButton
-          icon={RotateCw}
-          label="Reload"
+          icon={isLoading ? X : RotateCw}
+          label={isLoading ? 'Stop loading' : 'Reload'}
           disabled={isHome}
-          onClick={onReload}
-          className={isLoading ? '[&_svg]:animate-spin text-[#65A5FF]' : ''}
+          onClick={isLoading ? onStopLoading : onReload}
+          className={isLoading ? 'text-[#65A5FF]' : ''}
         />
         <ToolbarIconButton
           icon={Home}
@@ -130,6 +133,7 @@ export default function NavigationToolbar({
           value={addressValue}
           onChange={onAddressChange}
           onSubmit={onAddressSubmit}
+          onReset={onAddressReset}
           isLoading={isLoading}
         />
       </div>

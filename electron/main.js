@@ -2,6 +2,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { app, BrowserWindow, WebContentsView, ipcMain, session } = require('electron');
 const { TabManager } = require('./tabManager');
+const { SearchService, SUPPORTED_CATEGORIES } = require('./searchService');
 
 const isDev = process.env.NODE_ENV === 'development';
 const DEV_SERVER_URL = 'http://localhost:5173';
@@ -16,6 +17,8 @@ let mainWindow = null;
 
 /** @type {TabManager | null} */
 let tabManager = null;
+
+const searchService = new SearchService({ isDev });
 
 /**
  * Verify that an IPC message originated from the trusted application UI window.
@@ -129,7 +132,7 @@ function createMainWindow() {
     },
   });
 
-  tabManager = new TabManager(mainWindow, emitBrowserState);
+  tabManager = new TabManager(mainWindow, searchService, emitBrowserState);
 
   // Block popups and untrusted navigations in the application shell UI window.
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -327,10 +330,45 @@ function registerIpcHandlers() {
     return tabManager.reloadTab();
   });
 
+  ipcMain.handle('storm:browser-stop-loading', (event) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false };
+    return tabManager.stopLoading();
+  });
+
   ipcMain.handle('storm:browser-go-home', (event) => {
     assertTrustedSender(event);
     if (!tabManager) return { ok: false };
     return tabManager.goHome();
+  });
+
+  ipcMain.handle('storm:browser-search', async (event, payload) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false, error: 'Tab manager unavailable.' };
+    if (!payload || typeof payload !== 'object') {
+      return { ok: false, error: 'Invalid search payload.' };
+    }
+    const query = typeof payload.query === 'string' ? payload.query.trim() : '';
+    if (!query || query.length > 2048) {
+      return { ok: false, error: 'Invalid search query.' };
+    }
+    const category = SUPPORTED_CATEGORIES.has(payload.category) ? payload.category : 'all';
+    const append = Boolean(payload.append);
+    return tabManager.searchTab(undefined, query, category, { append, pushHistory: !append });
+  });
+
+  ipcMain.handle('storm:browser-open-external-search', (event, payload) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false, error: 'Tab manager unavailable.' };
+    if (!payload || typeof payload !== 'object') {
+      return { ok: false, error: 'Invalid search payload.' };
+    }
+    const query = typeof payload.query === 'string' ? payload.query.trim() : '';
+    if (!query || query.length > 2048) {
+      return { ok: false, error: 'Invalid search query.' };
+    }
+    const category = SUPPORTED_CATEGORIES.has(payload.category) ? payload.category : 'all';
+    return tabManager.openExternalSearch(query, category);
   });
 
   ipcMain.handle('storm:browser-set-view-bounds', (event, bounds) => {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Globe, Loader2, X } from 'lucide-react';
+import { Globe, Loader2, Search, X } from 'lucide-react';
 import stormLogo from '../assets/storm-logo.svg';
 
 export default function BrowserTab({ tab, isActive, onSelect, onClose }) {
@@ -31,6 +31,16 @@ export default function BrowserTab({ tab, isActive, onSelect, onClose }) {
           alt=""
           className="h-3.5 w-3.5 shrink-0 rounded-sm"
           draggable={false}
+        />
+      );
+    }
+
+    if (tab.pageMode === 'search') {
+      return (
+        <Search
+          className={`h-3.5 w-3.5 shrink-0 ${
+            isActive ? 'text-[#65A5FF]' : 'text-[#929FB5]/80 group-hover:text-[#65A5FF]'
+          }`}
         />
       );
     }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ShieldAlert, X } from 'lucide-react';
 import TitleBar from './components/TitleBar';
 import TabBar from './components/TabBar';
@@ -81,10 +81,14 @@ export default function App() {
     };
   }, [browserAPI]);
 
-  // Keep the address bar synchronized when switching tabs or when Chromium navigates/redirects
-  useEffect(() => {
-    setAddressInput(activeTab?.url || '');
-  }, [activeTab?.id, activeTab?.url]);
+  // Keep the address bar synchronized when switching tabs, searching, or when Chromium navigates
+  useLayoutEffect(() => {
+    if (activeTab?.pageMode === 'search') {
+      setAddressInput(activeTab.searchState?.query || '');
+    } else {
+      setAddressInput(activeTab?.url || '');
+    }
+  }, [activeTab?.id, activeTab?.pageMode, activeTab?.url, activeTab?.searchState?.query]);
 
   // Measure the exact browser content viewport and sync WebContentsView bounds to Main Process
   const syncViewportBounds = useCallback(() => {
@@ -159,10 +163,33 @@ export default function App() {
 
     if (browserAPI) {
       const result = await browserAPI.navigate(target);
-      if (result && !result.ok) {
+      if (result && !result.ok && !result.cancelled && result.mode !== 'search') {
         setNavigationAlert(result.error || 'Unable to navigate to that address.');
       }
     }
+  };
+
+  const handleSearch = async (query, category = 'all') => {
+    const clean = typeof query === 'string' ? query.trim() : '';
+    if (!clean || !browserAPI?.search) return;
+    setNavigationAlert(null);
+    setActiveNav('home');
+    await browserAPI.search({ query: clean, category, append: false });
+  };
+
+  const handleLoadMoreSearch = async () => {
+    const q = activeTab?.searchState?.query;
+    const cat = activeTab?.searchState?.category || 'all';
+    if (!q || !browserAPI?.search) return;
+    await browserAPI.search({ query: q, category: cat, append: true });
+  };
+
+  const handleOpenExternalSearch = async (query, category = 'all') => {
+    const clean = typeof query === 'string' ? query.trim() : '';
+    if (!clean || !browserAPI?.openExternalSearch) return;
+    setNavigationAlert(null);
+    setActiveNav('home');
+    await browserAPI.openExternalSearch({ query: clean, category });
   };
 
   const handleGoBack = async () => {
@@ -183,6 +210,12 @@ export default function App() {
     setNavigationAlert(null);
     if (browserAPI) {
       await browserAPI.reload();
+    }
+  };
+
+  const handleStopLoading = async () => {
+    if (browserAPI?.stopLoading) {
+      await browserAPI.stopLoading();
     }
   };
 
@@ -223,6 +256,13 @@ export default function App() {
         addressValue={addressInput}
         onAddressChange={setAddressInput}
         onAddressSubmit={handleNavigate}
+        onAddressReset={() =>
+          setAddressInput(
+            activeTab?.pageMode === 'search'
+              ? activeTab.searchState?.query || ''
+              : activeTab?.url || ''
+          )
+        }
         canGoBack={Boolean(activeTab?.canGoBack)}
         canGoForward={Boolean(activeTab?.canGoForward)}
         isLoading={Boolean(activeTab?.isLoading)}
@@ -230,6 +270,7 @@ export default function App() {
         onGoBack={handleGoBack}
         onGoForward={handleGoForward}
         onReload={handleReload}
+        onStopLoading={handleStopLoading}
         onGoHome={handleGoHome}
         isSidebarOpen={isSidebarOpen}
         onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
@@ -278,6 +319,9 @@ export default function App() {
           searchQuery={activeSearchQuery}
           onSearchQueryChange={setActiveSearchQuery}
           onNavigate={handleNavigate}
+          onSearch={handleSearch}
+          onLoadMoreSearch={handleLoadMoreSearch}
+          onOpenExternalSearch={handleOpenExternalSearch}
           onReload={handleReload}
           onGoHome={handleGoHome}
         />

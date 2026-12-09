@@ -1,5 +1,6 @@
 const { WebContentsView, session } = require('electron');
 const { isAllowedWebUrl, resolveNavigationInput } = require('./urlResolver');
+const { buildGoogleFallbackUrl } = require('./searchService');
 
 const BROWSER_PARTITION = 'persist:storm-browser';
 const MIN_CHROME_TOP_OFFSET = 132; // TitleBar (44) + TabBar (40) + NavigationToolbar (48)
@@ -18,10 +19,12 @@ function isSafeFaviconUrl(faviconUrl) {
 class TabManager {
   /**
    * @param {import('electron').BrowserWindow} mainWindow
+   * @param {import('./searchService').SearchService} searchService
    * @param {(state: { tabs: Array<object>, activeTabId: string | null }) => void} onStateChanged
    */
-  constructor(mainWindow, onStateChanged) {
+  constructor(mainWindow, searchService, onStateChanged) {
     this.mainWindow = mainWindow;
+    this.searchService = searchService;
     this.onStateChanged = onStateChanged;
     /** @type {Array<object>} */
     this.tabs = [];
@@ -75,39 +78,73 @@ class TabManager {
       return { action: 'deny' };
     });
 
-    // Enforce safe HTTP/HTTPS-only navigation and redirect rules
-    wc.on('will-navigate', (event, navigationUrl) => {
+    const onWillNavigate = (event, navigationUrl) => {
       if (!isAllowedWebUrl(navigationUrl)) {
         event.preventDefault();
       }
-    });
+    };
 
-    wc.on('will-redirect', (event, redirectUrl) => {
+    const onWillRedirect = (event, redirectUrl) => {
       if (!isAllowedWebUrl(redirectUrl)) {
         event.preventDefault();
       }
-    });
+    };
 
-    wc.on('will-attach-webview', (event) => {
+    const onWillAttachWebview = (event) => {
       event.preventDefault();
-    });
+    };
 
-    const syncHistoryAndUrl = (navUrl) => {
+    wc.on('will-navigate', onWillNavigate);
+    wc.on('will-redirect', onWillRedirect);
+    wc.on('will-attach-webview', onWillAttachWebview);
+
+    const syncTimelineFromWebCommit = (navUrl) => {
       const tab = this.#findTab(tabId);
       if (!tab || wc.isDestroyed()) return;
-      if (navUrl && isAllowedWebUrl(navUrl)) {
-        tab.url = navUrl;
-        tab.isHome = false;
+      if (!navUrl || !isAllowedWebUrl(navUrl)) return;
+
+      const activeWebIndex = wc.navigationHistory.getActiveIndex();
+      const currentEntry = tab.timeline[tab.timelineIndex];
+
+      if (tab.isRestoringTimeline) {
+        tab.isRestoringTimeline = false;
+        if (currentEntry && currentEntry.kind === 'web') {
+          currentEntry.url = navUrl;
+          currentEntry.webIndex = activeWebIndex;
+        }
+      } else if (tab.pageMode !== 'web') {
+        return;
+      } else if (tab.awaitingInitialWebCommit) {
+        tab.awaitingInitialWebCommit = false;
+        if (currentEntry && currentEntry.kind === 'web') {
+          currentEntry.url = navUrl;
+          currentEntry.webIndex = activeWebIndex;
+        }
+      } else if (
+        currentEntry &&
+        currentEntry.kind === 'web' &&
+        currentEntry.webIndex !== activeWebIndex
+      ) {
+        // User navigated via a link or redirect inside the webpage
+        tab.timeline = tab.timeline.slice(0, tab.timelineIndex + 1);
+        tab.timeline.push({ kind: 'web', url: navUrl, webIndex: activeWebIndex });
+        tab.timelineIndex = tab.timeline.length - 1;
+      } else if (currentEntry && currentEntry.kind === 'web') {
+        currentEntry.url = navUrl;
       }
-      tab.canGoBack = wc.navigationHistory.canGoBack();
-      tab.canGoForward = wc.navigationHistory.canGoForward();
+
+      tab.url = navUrl;
+      tab.isHome = false;
+      tab.canGoBack = tab.timelineIndex > 0;
+      tab.canGoForward = tab.timelineIndex < tab.timeline.length - 1;
+
       this.#syncVisibilityAndBounds();
       this.#emitState();
     };
 
     const onStartLoading = () => {
       const tab = this.#findTab(tabId);
-      if (!tab) return;
+      if (!tab || tab.pageMode !== 'web') return;
       tab.isLoading = true;
       tab.loadError = null;
       this.#emitState();
@@ -115,60 +152,72 @@ class TabManager {
 
     const onStopLoading = () => {
       const tab = this.#findTab(tabId);
-      if (!tab || tab.isHome || wc.isDestroyed()) return;
+      if (!tab || tab.pageMode !== 'web' || wc.isDestroyed()) return;
       tab.isLoading = false;
-      tab.canGoBack = wc.navigationHistory.canGoBack();
-      tab.canGoForward = wc.navigationHistory.canGoForward();
+      tab.isRestoringTimeline = false;
       const currentUrl = wc.getURL();
       if (currentUrl && isAllowedWebUrl(currentUrl)) {
         tab.url = currentUrl;
       }
-      if (!tab.title || tab.title === 'New Tab' || tab.title === 'STORM Home') {
+      if (!tab.loadError && (!tab.title || tab.title === 'New Tab' || tab.title === 'STORM Home')) {
         const pageTitle = wc.getTitle();
         if (pageTitle) {
           tab.title = pageTitle;
         }
       }
+      tab.canGoBack = tab.timelineIndex > 0;
+      tab.canGoForward = tab.timelineIndex < tab.timeline.length - 1;
       this.#emitState();
     };
 
     const onDidNavigate = (_event, url) => {
-      syncHistoryAndUrl(url);
+      syncTimelineFromWebCommit(url);
     };
 
     const onDidNavigateInPage = (_event, url, isMainFrame) => {
       if (isMainFrame) {
-        syncHistoryAndUrl(url);
+        syncTimelineFromWebCommit(url);
       }
     };
 
     const onTitleUpdated = (_event, title) => {
       const tab = this.#findTab(tabId);
-      if (!tab || tab.isHome || tab.loadError) return;
+      if (!tab || tab.pageMode !== 'web' || tab.loadError) return;
       if (typeof title === 'string' && title.trim()) {
         tab.title = title.trim();
+        const currentEntry = tab.timeline[tab.timelineIndex];
+        if (currentEntry && currentEntry.kind === 'web') {
+          currentEntry.title = tab.title;
+        }
         this.#emitState();
       }
     };
 
     const onFaviconUpdated = (_event, favicons) => {
       const tab = this.#findTab(tabId);
-      if (!tab || tab.isHome || !Array.isArray(favicons)) return;
+      if (!tab || tab.pageMode !== 'web' || !Array.isArray(favicons)) return;
       const validFavicon = favicons.find(isSafeFaviconUrl) || '';
       if (tab.favicon !== validFavicon) {
         tab.favicon = validFavicon;
+        const currentEntry = tab.timeline[tab.timelineIndex];
+        if (currentEntry && currentEntry.kind === 'web') {
+          currentEntry.favicon = validFavicon;
+        }
         this.#emitState();
       }
     };
 
     const onDidFailLoad = (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) {
-        // Ignore subframe failures and ERR_ABORTED (-3) triggered by redirects/cancelled loads
         return;
       }
       const tab = this.#findTab(tabId);
-      if (!tab) return;
+      if (!tab || tab.pageMode !== 'web') return;
       tab.isLoading = false;
+      tab.isRestoringTimeline = false;
+      tab.awaitingInitialWebCommit = false;
+      tab.canGoBack = tab.timelineIndex > 0;
+      tab.canGoForward = tab.timelineIndex < tab.timeline.length - 1;
       tab.loadError = {
         errorCode,
         errorDescription: errorDescription || 'Failed to load webpage',
@@ -178,10 +227,24 @@ class TabManager {
       this.#emitState();
     };
 
+    const onRenderProcessGone = (_event, details) => {
+      const tab = this.#findTab(tabId);
+      if (!tab || tab.pageMode !== 'web') return;
+      tab.isLoading = false;
+      tab.loadError = {
+        errorCode: -1,
+        errorDescription: `The webpage process exited (${details?.reason || 'crashed'}).`,
+        url: tab.url,
+      };
+      this.#syncVisibilityAndBounds();
+      this.#emitState();
+    };
+
     const onDestroyed = () => {
       const tab = this.#findTab(tabId);
       if (tab) {
         tab.webContentsView = null;
+        tab.cleanupListeners = null;
       }
     };
 
@@ -192,10 +255,14 @@ class TabManager {
     wc.on('page-title-updated', onTitleUpdated);
     wc.on('page-favicon-updated', onFaviconUpdated);
     wc.on('did-fail-load', onDidFailLoad);
+    wc.on('render-process-gone', onRenderProcessGone);
     wc.on('destroyed', onDestroyed);
 
     const cleanupListeners = () => {
       if (wc.isDestroyed()) return;
+      wc.removeListener('will-navigate', onWillNavigate);
+      wc.removeListener('will-redirect', onWillRedirect);
+      wc.removeListener('will-attach-webview', onWillAttachWebview);
       wc.removeListener('did-start-loading', onStartLoading);
       wc.removeListener('did-stop-loading', onStopLoading);
       wc.removeListener('did-navigate', onDidNavigate);
@@ -203,6 +270,7 @@ class TabManager {
       wc.removeListener('page-title-updated', onTitleUpdated);
       wc.removeListener('page-favicon-updated', onFaviconUpdated);
       wc.removeListener('did-fail-load', onDidFailLoad);
+      wc.removeListener('render-process-gone', onRenderProcessGone);
       wc.removeListener('destroyed', onDestroyed);
     };
 
@@ -245,7 +313,7 @@ class TabManager {
 
       const shouldShow =
         tab.id === this.activeTabId &&
-        !tab.isHome &&
+        tab.pageMode === 'web' &&
         !tab.loadError &&
         !this.viewsSuppressed &&
         clamped.width > 0 &&
@@ -259,6 +327,7 @@ class TabManager {
   #serializeTab(tab) {
     return {
       id: tab.id,
+      pageMode: tab.pageMode,
       url: tab.url,
       title: tab.title,
       favicon: tab.favicon,
@@ -267,6 +336,7 @@ class TabManager {
       canGoBack: tab.canGoBack,
       canGoForward: tab.canGoForward,
       loadError: tab.loadError,
+      searchState: tab.searchState,
       isActive: tab.id === this.activeTabId,
     };
   }
@@ -307,6 +377,7 @@ class TabManager {
 
     const tab = {
       id,
+      pageMode: 'home',
       url: '',
       title: this.tabs.length === 0 ? 'STORM Home' : 'New Tab',
       favicon: '',
@@ -315,6 +386,12 @@ class TabManager {
       canGoBack: false,
       canGoForward: false,
       loadError: null,
+      searchState: null,
+      timeline: [{ kind: 'home' }],
+      timelineIndex: 0,
+      awaitingInitialWebCommit: false,
+      isRestoringTimeline: false,
+      searchRequestSeq: 0,
       webContentsView: view,
       cleanupListeners,
     };
@@ -388,72 +465,303 @@ class TabManager {
       return resolved;
     }
 
+    if (resolved.kind === 'home') {
+      return this.goHome(targetTab.id);
+    }
+
+    if (resolved.kind === 'search') {
+      return this.searchTab(targetTab.id, resolved.query, 'all', { append: false, pushHistory: true });
+    }
+
+    return this.#navigateWebUrl(targetTab, resolved.url);
+  }
+
+  async searchTab(
+    tabId = this.activeTabId,
+    rawQuery = '',
+    category = 'all',
+    options = { append: false, pushHistory: true, page: 1 }
+  ) {
+    const tab = this.#findTab(tabId);
+    if (!tab) {
+      return { ok: false, error: 'Tab not found.' };
+    }
+
+    const query = typeof rawQuery === 'string' ? rawQuery.trim() : '';
+    if (!query) {
+      return { ok: false, error: 'Search query cannot be empty.' };
+    }
+
+    const append = Boolean(options?.append);
+    const page = append ? Number(options?.page || (tab.searchState?.page || 1) + 1) : 1;
+    const pushHistory = options?.pushHistory !== false && !append;
+
+    const wc = tab.webContentsView?.webContents;
+    if (wc && !wc.isDestroyed() && wc.isLoading()) {
+      wc.stop();
+    }
+
+    if (pushHistory) {
+      const currentEntry = tab.timeline[tab.timelineIndex];
+      const isSameQueryUpdate =
+        currentEntry &&
+        currentEntry.kind === 'search' &&
+        currentEntry.query === query &&
+        currentEntry.category !== category;
+
+      if (isSameQueryUpdate) {
+        currentEntry.category = category;
+      } else {
+        tab.timeline = tab.timeline.slice(0, tab.timelineIndex + 1);
+        tab.timeline.push({ kind: 'search', query, category, cachedSearchState: null });
+        tab.timelineIndex = tab.timeline.length - 1;
+      }
+    }
+
+    const requestSeq = ++tab.searchRequestSeq;
+    const previousResults = append && Array.isArray(tab.searchState?.results) ? tab.searchState.results : [];
+
+    tab.pageMode = 'search';
+    tab.isHome = false;
+    tab.loadError = null;
+    tab.url = `storm://search?q=${encodeURIComponent(query)}`;
+    tab.title = `${query} — STORM Search`;
+    tab.favicon = '';
+    tab.isLoading = true;
+    tab.canGoBack = tab.timelineIndex > 0;
+    tab.canGoForward = tab.timelineIndex < tab.timeline.length - 1;
+    tab.searchState = {
+      query,
+      category,
+      page,
+      results: previousResults,
+      hasMore: false,
+      error: null,
+      provider: this.searchService.getConfiguredProviderInfo(),
+      fallbackSearchUrl: buildGoogleFallbackUrl(query, category),
+    };
+
+    this.#syncVisibilityAndBounds();
+    this.#emitState();
+
+    const response = await this.searchService.search({ query, category, page });
+
+    // Ignore stale responses if the tab moved on or closed
+    const latestTab = this.#findTab(tab.id);
+    if (!latestTab || latestTab.searchRequestSeq !== requestSeq || latestTab.pageMode !== 'search') {
+      return { ok: false, cancelled: true };
+    }
+
+    latestTab.isLoading = false;
+    const mergedResults = append
+      ? [...previousResults, ...(response.results || [])]
+      : response.results || [];
+
+    latestTab.searchState = {
+      query: response.query || query,
+      category: response.category || category,
+      page: response.page || page,
+      results: mergedResults,
+      hasMore: Boolean(response.hasMore),
+      error: response.ok ? null : response.error || 'Search failed.',
+      provider: response.provider || null,
+      fallbackSearchUrl: response.fallbackSearchUrl || buildGoogleFallbackUrl(query, category),
+    };
+
+    const currentEntry = latestTab.timeline[latestTab.timelineIndex];
+    if (currentEntry && currentEntry.kind === 'search') {
+      currentEntry.cachedSearchState = latestTab.searchState;
+    }
+
+    this.#emitState();
+    return { ok: response.ok, mode: 'search', state: latestTab.searchState };
+  }
+
+  openExternalSearch(query, category = 'all', tabId = this.activeTabId) {
+    const tab = this.#findTab(tabId);
+    if (!tab) return { ok: false, error: 'Tab not found.' };
+    const cleanQuery = typeof query === 'string' ? query.trim() : '';
+    if (!cleanQuery) return { ok: false, error: 'Search query cannot be empty.' };
+    const fallbackUrl = buildGoogleFallbackUrl(cleanQuery, category);
+    return this.#navigateWebUrl(tab, fallbackUrl);
+  }
+
+  #navigateWebUrl(targetTab, url) {
     if (!targetTab.webContentsView || targetTab.webContentsView.webContents.isDestroyed()) {
       const { view, cleanupListeners } = this.#createViewForTab(targetTab.id);
       targetTab.webContentsView = view;
       targetTab.cleanupListeners = cleanupListeners;
     }
 
+    targetTab.searchRequestSeq += 1;
+    targetTab.timeline = targetTab.timeline.slice(0, targetTab.timelineIndex + 1);
+    targetTab.timeline.push({ kind: 'web', url, webIndex: null });
+    targetTab.timelineIndex = targetTab.timeline.length - 1;
+    targetTab.awaitingInitialWebCommit = true;
+    targetTab.isRestoringTimeline = false;
+
+    targetTab.pageMode = 'web';
     targetTab.isHome = false;
     targetTab.loadError = null;
-    targetTab.url = resolved.url;
+    targetTab.url = url;
     targetTab.favicon = '';
     targetTab.isLoading = true;
+    targetTab.canGoBack = targetTab.timelineIndex > 0;
+    targetTab.canGoForward = false;
 
     this.#syncVisibilityAndBounds();
     this.#emitState();
 
-    targetTab.webContentsView.webContents.loadURL(resolved.url).catch((error) => {
-      // ERR_ABORTED (-3) is expected when superseded by another navigation
+    targetTab.webContentsView.webContents.loadURL(url).catch((error) => {
       if (error && error.errno === -3) return;
       targetTab.isLoading = false;
+      targetTab.awaitingInitialWebCommit = false;
       targetTab.loadError = {
         errorCode: error?.errno ?? -1,
         errorDescription: error?.message || 'Navigation failed',
-        url: resolved.url,
+        url,
       };
       this.#syncVisibilityAndBounds();
       this.#emitState();
     });
 
-    return { ok: true, url: resolved.url };
+    return { ok: true, mode: 'web', url };
+  }
+
+  #restoreTimelineEntry(tab) {
+    const target = tab.timeline[tab.timelineIndex];
+    if (!target) return { ok: false };
+
+    tab.searchRequestSeq += 1;
+    tab.awaitingInitialWebCommit = false;
+    tab.loadError = null;
+    tab.canGoBack = tab.timelineIndex > 0;
+    tab.canGoForward = tab.timelineIndex < tab.timeline.length - 1;
+
+    const wc = tab.webContentsView?.webContents;
+
+    if (target.kind === 'home') {
+      if (wc && !wc.isDestroyed() && wc.isLoading()) {
+        wc.stop();
+      }
+      tab.pageMode = 'home';
+      tab.isHome = true;
+      tab.isLoading = false;
+      tab.url = '';
+      tab.favicon = '';
+      tab.title = 'STORM Home';
+      this.#syncVisibilityAndBounds();
+      this.#emitState();
+      return { ok: true };
+    }
+
+    if (target.kind === 'search') {
+      if (wc && !wc.isDestroyed() && wc.isLoading()) {
+        wc.stop();
+      }
+      tab.pageMode = 'search';
+      tab.isHome = false;
+      tab.url = `storm://search?q=${encodeURIComponent(target.query)}`;
+      tab.title = `${target.query} — STORM Search`;
+      tab.favicon = '';
+
+      if (target.cachedSearchState) {
+        tab.isLoading = false;
+        tab.searchState = target.cachedSearchState;
+        this.#syncVisibilityAndBounds();
+        this.#emitState();
+        return { ok: true };
+      }
+
+      return this.searchTab(tab.id, target.query, target.category || 'all', {
+        append: false,
+        pushHistory: false,
+      });
+    }
+
+    // target.kind === 'web'
+    tab.pageMode = 'web';
+    tab.isHome = false;
+    tab.url = target.url;
+    tab.favicon = target.favicon || '';
+
+    if (!wc || wc.isDestroyed()) {
+      return this.#navigateWebUrl(tab, target.url);
+    }
+
+    if (target.webIndex !== null && wc.navigationHistory.getActiveIndex() !== target.webIndex) {
+      tab.isRestoringTimeline = true;
+      tab.isLoading = true;
+      this.#syncVisibilityAndBounds();
+      this.#emitState();
+      wc.navigationHistory.goToIndex(target.webIndex);
+      return { ok: true };
+    }
+
+    tab.isLoading = wc.isLoading();
+    tab.title = target.title || wc.getTitle() || target.url;
+    this.#syncVisibilityAndBounds();
+    this.#emitState();
+    return { ok: true };
   }
 
   goBack(tabId = this.activeTabId) {
     const tab = this.#findTab(tabId);
-    if (!tab || tab.isHome || !tab.webContentsView) return { ok: false };
-    const wc = tab.webContentsView.webContents;
-    if (!wc.isDestroyed() && wc.navigationHistory.canGoBack()) {
-      tab.loadError = null;
-      wc.navigationHistory.goBack();
-      return { ok: true };
-    }
-    return { ok: false };
+    if (!tab || tab.timelineIndex <= 0) return { ok: false };
+    tab.timelineIndex -= 1;
+    return this.#restoreTimelineEntry(tab);
   }
 
   goForward(tabId = this.activeTabId) {
     const tab = this.#findTab(tabId);
-    if (!tab || tab.isHome || !tab.webContentsView) return { ok: false };
-    const wc = tab.webContentsView.webContents;
-    if (!wc.isDestroyed() && wc.navigationHistory.canGoForward()) {
-      tab.loadError = null;
-      wc.navigationHistory.goForward();
-      return { ok: true };
-    }
-    return { ok: false };
+    if (!tab || tab.timelineIndex >= tab.timeline.length - 1) return { ok: false };
+    tab.timelineIndex += 1;
+    return this.#restoreTimelineEntry(tab);
   }
 
   reloadTab(tabId = this.activeTabId) {
     const tab = this.#findTab(tabId);
-    if (!tab || tab.isHome || !tab.webContentsView) return { ok: false };
+    if (!tab || tab.pageMode === 'home') return { ok: false };
+
+    if (tab.pageMode === 'search' && tab.searchState?.query) {
+      return this.searchTab(tab.id, tab.searchState.query, tab.searchState.category || 'all', {
+        append: false,
+        pushHistory: false,
+      });
+    }
+
+    if (!tab.webContentsView) return { ok: false };
     const wc = tab.webContentsView.webContents;
     if (!wc.isDestroyed()) {
       tab.loadError = null;
+      this.#syncVisibilityAndBounds();
       if (tab.url && wc.getURL() === '') {
         wc.loadURL(tab.url).catch(() => {});
       } else {
         wc.reload();
       }
+      return { ok: true };
+    }
+    return { ok: false };
+  }
+
+  stopLoading(tabId = this.activeTabId) {
+    const tab = this.#findTab(tabId);
+    if (!tab) return { ok: false };
+
+    if (tab.pageMode === 'search') {
+      tab.searchRequestSeq += 1;
+      tab.isLoading = false;
+      this.#emitState();
+      return { ok: true };
+    }
+
+    if (tab.pageMode !== 'web' || !tab.webContentsView) return { ok: false };
+    const wc = tab.webContentsView.webContents;
+    if (!wc.isDestroyed()) {
+      wc.stop();
+      tab.isLoading = false;
+      this.#emitState();
       return { ok: true };
     }
     return { ok: false };
@@ -481,12 +789,29 @@ class TabManager {
   goHome(tabId = this.activeTabId) {
     const tab = this.#findTab(tabId);
     if (!tab) return { ok: false };
+
+    const wc = tab.webContentsView?.webContents;
+    if (wc && !wc.isDestroyed() && wc.isLoading()) {
+      wc.stop();
+    }
+
+    if (tab.pageMode !== 'home') {
+      tab.timeline = tab.timeline.slice(0, tab.timelineIndex + 1);
+      tab.timeline.push({ kind: 'home' });
+      tab.timelineIndex = tab.timeline.length - 1;
+    }
+
+    tab.searchRequestSeq += 1;
+    tab.pageMode = 'home';
     tab.isHome = true;
     tab.isLoading = false;
     tab.loadError = null;
     tab.url = '';
     tab.favicon = '';
     tab.title = 'STORM Home';
+    tab.canGoBack = tab.timelineIndex > 0;
+    tab.canGoForward = false;
+
     this.#syncVisibilityAndBounds();
     this.#emitState();
     return { ok: true };

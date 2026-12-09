@@ -1,10 +1,40 @@
+import { useRef } from 'react';
 import { Search, Lock, Globe, X } from 'lucide-react';
 
-export default function AddressBar({ value, onChange, onSubmit, isLoading = false }) {
+export default function AddressBar({
+  value,
+  onChange,
+  onSubmit,
+  onReset,
+  isLoading = false,
+}) {
+  const justFocusedRef = useRef(false);
+
   const handleSubmit = (event) => {
     event.preventDefault();
     if (onSubmit) {
       onSubmit(value);
+    }
+  };
+
+  const handleFocus = (event) => {
+    justFocusedRef.current = true;
+    event.target.select();
+  };
+
+  const handleMouseUp = (event) => {
+    if (!justFocusedRef.current) return;
+    justFocusedRef.current = false;
+    // Keep the full-URL selection intact on the initial focus click
+    if (event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === value.length) {
+      event.preventDefault();
+    }
+  };
+
+  const handleKeyDown = (event) => {
+    if (event.key === 'Escape') {
+      onReset?.();
+      event.currentTarget.blur();
     }
   };
 
@@ -29,7 +59,9 @@ export default function AddressBar({ value, onChange, onSubmit, isLoading = fals
           type="text"
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          onFocus={(event) => event.target.select()}
+          onFocus={handleFocus}
+          onMouseUp={handleMouseUp}
+          onKeyDown={handleKeyDown}
           placeholder="Search or enter a website address"
           aria-label="Search or enter a website address"
           className="w-full bg-transparent text-[13px] text-[#F5F7FC] placeholder-[#929FB5]/75 outline-none"

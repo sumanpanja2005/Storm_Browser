@@ -34,7 +34,11 @@ const stormAPI = Object.freeze({
     goBack: () => ipcRenderer.invoke('storm:browser-go-back'),
     goForward: () => ipcRenderer.invoke('storm:browser-go-forward'),
     reload: () => ipcRenderer.invoke('storm:browser-reload'),
+    stopLoading: () => ipcRenderer.invoke('storm:browser-stop-loading'),
     goHome: () => ipcRenderer.invoke('storm:browser-go-home'),
+    search: (payload) => ipcRenderer.invoke('storm:browser-search', payload),
+    openExternalSearch: (payload) =>
+      ipcRenderer.invoke('storm:browser-open-external-search', payload),
     getTabs: () => ipcRenderer.invoke('storm:browser-get-tabs'),
     setViewBounds: (bounds) => ipcRenderer.invoke('storm:browser-set-view-bounds', bounds),
     setViewsSuppressed: (suppressed) =>

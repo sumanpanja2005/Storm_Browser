@@ -38,7 +38,11 @@ function looksLikeHost(hostPortion) {
     return false;
   }
   const labels = hostWithoutPort.split('.');
-  if (labels.some((label) => !label || !/^[a-z0-9-]+$/i.test(label) || label.startsWith('-') || label.endsWith('-'))) {
+  if (
+    labels.some(
+      (label) => !label || !/^[a-z0-9-]+$/i.test(label) || label.startsWith('-') || label.endsWith('-')
+    )
+  ) {
     return false;
   }
   const tld = labels[labels.length - 1];
@@ -46,11 +50,16 @@ function looksLikeHost(hostPortion) {
 }
 
 /**
- * Resolve user address/search input into a safe navigation URL.
+ * Resolve user address/search input into an internal STORM route, safe web URL, or search query.
  * Rejects dangerous schemes such as javascript:, file:, data:, or arbitrary custom protocols.
  *
  * @param {string} rawInput
- * @returns {{ ok: true, url: string, kind: 'url' | 'search' } | { ok: false, error: string }}
+ * @returns {
+ *   | { ok: true, kind: 'url', url: string }
+ *   | { ok: true, kind: 'search', query: string, url: string }
+ *   | { ok: true, kind: 'home' }
+ *   | { ok: false, error: string }
+ * }
  */
 function resolveNavigationInput(rawInput) {
   if (typeof rawInput !== 'string') {
@@ -60,6 +69,28 @@ function resolveNavigationInput(rawInput) {
   const trimmed = rawInput.trim();
   if (!trimmed) {
     return { ok: false, error: 'Navigation input cannot be empty.' };
+  }
+
+  // Handle explicit internal STORM pages cleanly
+  if (trimmed.toLowerCase() === 'storm://home') {
+    return { ok: true, kind: 'home' };
+  }
+  if (trimmed.toLowerCase().startsWith('storm://search')) {
+    try {
+      const parsed = new URL(trimmed);
+      const q = (parsed.searchParams.get('q') || '').trim();
+      if (!q) {
+        return { ok: true, kind: 'home' };
+      }
+      return {
+        ok: true,
+        kind: 'search',
+        query: q,
+        url: `https://www.google.com/search?q=${encodeURIComponent(q)}`,
+      };
+    } catch {
+      return { ok: false, error: 'Malformed STORM search URL.' };
+    }
   }
 
   // Detect explicit URL schemes (e.g., https:, http:, javascript:, file:, data:, custom:)
@@ -83,7 +114,7 @@ function resolveNavigationInput(rawInput) {
         if (!ALLOWED_PROTOCOLS.has(parsed.protocol) || !parsed.hostname) {
           return { ok: false, error: 'Invalid HTTP/HTTPS URL.' };
         }
-        return { ok: true, url: parsed.href, kind: 'url' };
+        return { ok: true, kind: 'url', url: parsed.href };
       } catch {
         return { ok: false, error: 'Malformed URL.' };
       }
@@ -102,7 +133,7 @@ function resolveNavigationInput(rawInput) {
       try {
         const parsed = new URL(`${defaultScheme}${trimmed}`);
         if (ALLOWED_PROTOCOLS.has(parsed.protocol) && parsed.hostname) {
-          return { ok: true, url: parsed.href, kind: 'url' };
+          return { ok: true, kind: 'url', url: parsed.href };
         }
       } catch {
         // Fall through to search if URL construction fails
@@ -110,9 +141,13 @@ function resolveNavigationInput(rawInput) {
     }
   }
 
-  // Convert ordinary search queries into Google search URLs
-  const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
-  return { ok: true, url: searchUrl, kind: 'search' };
+  // Ordinary search phrase -> STORM-native search query
+  return {
+    ok: true,
+    kind: 'search',
+    query: trimmed,
+    url: `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`,
+  };
 }
 
 module.exports = {

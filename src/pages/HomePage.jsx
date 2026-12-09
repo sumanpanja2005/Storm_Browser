@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import stormLogo from '../assets/storm-logo.svg';
 import QuickAccess from '../components/QuickAccess';
+import SearchResultsPage from './SearchResultsPage';
 
 const SECTION_PLACEHOLDERS = {
   bookmarks: {
@@ -48,6 +49,9 @@ export default function HomePage({
   searchQuery,
   onSearchQueryChange,
   onNavigate,
+  onSearch,
+  onLoadMoreSearch,
+  onOpenExternalSearch,
   onReload,
   onGoHome,
 }) {
@@ -133,6 +137,24 @@ export default function HomePage({
           </div>
         </div>
       </main>
+    );
+  }
+
+  if (activeTab?.pageMode === 'search') {
+    return (
+      <SearchResultsPage
+        viewportRef={viewportRef}
+        searchState={activeTab.searchState}
+        isLoading={Boolean(activeTab.isLoading)}
+        onSearch={(q, category) => onSearch?.(q, category)}
+        onCategoryChange={(category) =>
+          onSearch?.(activeTab.searchState?.query || '', category)
+        }
+        onLoadMore={onLoadMoreSearch}
+        onOpenResult={(url) => onNavigate?.(url)}
+        onOpenExternalSearch={onOpenExternalSearch}
+        onGoHome={onGoHome}
+      />
     );
   }
 
