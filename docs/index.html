@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>STORM Browser — Your Web. Your Way.</title>
+    <meta
+      name="description"
+      content="STORM Browser is a modern, Chromium-powered Windows desktop web browser built with Electron and React."
+    />
+    <style>
+      :root {
+        --bg: #060b18;
+        --surface: #10182a;
+        --card: #131e33;
+        --accent: #3478f6;
+        --accent-light: #65a5ff;
+        --text: #f5f7fc;
+        --muted: #929fb5;
+        --border: #1c2842;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: radial-gradient(circle at 50% 0%, rgba(52, 120, 246, 0.16), transparent 55%),
+          var(--bg);
+        color: var(--text);
+        font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+        line-height: 1.5;
+      }
+      .container {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 48px 24px 64px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 64px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-weight: 600;
+        font-size: 16px;
+        letter-spacing: 0.02em;
+      }
+      .brand span {
+        color: var(--accent-light);
+        font-weight: 400;
+      }
+      .repo-link {
+        color: var(--muted);
+        text-decoration: none;
+        font-size: 13px;
+        padding: 8px 14px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        transition: border-color 0.15s, color 0.15s;
+      }
+      .repo-link:hover {
+        color: var(--text);
+        border-color: rgba(52, 120, 246, 0.45);
+      }
+      .hero {
+        text-align: center;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+      .logo-box {
+        width: 72px;
+        height: 72px;
+        border-radius: 20px;
+        background: var(--surface);
+        border: 1px solid rgba(52, 120, 246, 0.35);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 0 36px rgba(52, 120, 246, 0.25);
+        margin-bottom: 24px;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--accent-light);
+        background: rgba(52, 120, 246, 0.12);
+        border: 1px solid rgba(52, 120, 246, 0.28);
+        padding: 5px 14px;
+        border-radius: 999px;
+        margin-bottom: 16px;
+      }
+      h1 {
+        margin: 0;
+        font-size: clamp(2.25rem, 5vw, 3.5rem);
+        letter-spacing: -0.02em;
+      }
+      .tagline {
+        margin: 12px 0 0;
+        font-size: 1.125rem;
+        color: var(--muted);
+        max-width: 560px;
+      }
+      .actions {
+        margin-top: 32px;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 12px;
+      }
+      .btn-primary,
+      .btn-secondary {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        text-decoration: none;
+        font-size: 14px;
+        font-weight: 600;
+        padding: 13px 22px;
+        border-radius: 14px;
+        transition: transform 0.15s, background-color 0.15s, border-color 0.15s;
+      }
+      .btn-primary {
+        background: var(--accent);
+        color: var(--text);
+        box-shadow: 0 0 24px rgba(52, 120, 246, 0.35);
+      }
+      .btn-primary:hover {
+        background: #4987f8;
+        transform: translateY(-1px);
+      }
+      .btn-secondary {
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+      }
+      .btn-secondary:hover {
+        border-color: rgba(52, 120, 246, 0.45);
+        transform: translateY(-1px);
+      }
+      .meta {
+        margin-top: 14px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .grid {
+        margin-top: 64px;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        gap: 16px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 22px;
+      }
+      .card h3 {
+        margin: 0 0 8px;
+        font-size: 15px;
+      }
+      .card p {
+        margin: 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      footer {
+        margin-top: 64px;
+        text-align: center;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      footer a {
+        color: var(--accent-light);
+        text-decoration: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <header>
+        <div class="brand">
+          <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <rect x="4" y="4" width="56" height="56" rx="16" fill="#0d1c3d" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="2" />
+            <path d="M36.5 13L19.5 34.5H31.5L27.5 51L44.5 29.5H32.5L36.5 13Z" fill="#3478f6" />
+          </svg>
+          <div>STORM <span>Browser</span></div>
+        </div>
+        <a class="repo-link" href="https://github.com/sumanpanja2005/Storm_Browser" target="_blank" rel="noreferrer">
+          GitHub Repository
+        </a>
+      </header>
+
+      <section class="hero">
+        <div class="logo-box">
+          <svg width="44" height="44" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <rect x="4" y="4" width="56" height="56" rx="16" fill="#0b1734" stroke="#38bdf8" stroke-opacity="0.32" stroke-width="1.5" />
+            <path d="M36.5 13L19.5 34.5H31.5L27.5 51L44.5 29.5H32.5L36.5 13Z" fill="#65a5ff" />
+          </svg>
+        </div>
+
+        <div class="pill" id="release-pill">Windows 64-bit &bull; Electron + Chromium</div>
+        <h1>STORM Browser</h1>
+        <p class="tagline">
+          Your Web. Your Way. A modern, privacy-focused Windows desktop browser built on Chromium
+          <code>WebContentsView</code>, React, and Tailwind CSS.
+        </p>
+
+        <div class="actions">
+          <a
+            id="btn-installer"
+            class="btn-primary"
+            href="https://github.com/sumanpanja2005/Storm_Browser/releases/latest"
+          >
+            Download Windows Installer (.exe)
+          </a>
+          <a
+            id="btn-portable"
+            class="btn-secondary"
+            href="https://github.com/sumanpanja2005/Storm_Browser/releases"
+          >
+            Portable Version &amp; Releases
+          </a>
+        </div>
+        <p class="meta" id="release-meta">
+          Free &amp; open source for Windows 10/11 (x64). Unsigned preview builds may prompt Windows SmartScreen ("More info &rarr; Run anyway").
+        </p>
+      </section>
+
+      <section class="grid">
+        <div class="card">
+          <h3>Real Chromium Views</h3>
+          <p>
+            Every tab runs in its own isolated Electron <code>WebContentsView</code> with context
+            isolation, sandboxing, and strict scheme filtering.
+          </p>
+        </div>
+        <div class="card">
+          <h3>STORM-Native Search</h3>
+          <p>
+            Built-in dark-mode search interface with category filtering, unified Back/Forward
+            history, and direct Chromium result opening.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Modern Desktop Shell</h3>
+          <p>
+            Midnight blue &amp; electric blue interface with custom window controls, collapsible
+            sidebar, and responsive layout synchronization.
+          </p>
+        </div>
+      </section>
+
+      <footer>
+        STORM Browser &bull; Hosted free via <a href="https://github.com/sumanpanja2005/Storm_Browser/releases">GitHub Releases</a> &amp; GitHub Pages.
+      </footer>
+    </div>
+
+    <script>
+      fetch('https://api.github.com/repos/sumanpanja2005/Storm_Browser/releases/latest')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((release) => {
+          if (!release || !Array.isArray(release.assets)) return;
+          const setupAsset = release.assets.find((a) => /Setup.*\.exe$/i.test(a.name));
+          const portableAsset = release.assets.find((a) => /Portable.*\.exe$/i.test(a.name));
+          if (setupAsset) {
+            document.getElementById('btn-installer').href = setupAsset.browser_download_url;
+          }
+          if (portableAsset) {
+            document.getElementById('btn-portable').href = portableAsset.browser_download_url;
+          }
+          if (release.tag_name) {
+            document.getElementById('release-pill').textContent =
+              'Latest Release ' + release.tag_name + ' • Windows x64';
+          }
+        })
+        .catch(() => {});
+    </script>
+  </body>
+</html>

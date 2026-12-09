@@ -4,7 +4,7 @@ const { app, BrowserWindow, WebContentsView, ipcMain, session } = require('elect
 const { TabManager } = require('./tabManager');
 const { SearchService, SUPPORTED_CATEGORIES } = require('./searchService');
 
-const isDev = process.env.NODE_ENV === 'development';
+const isDev = !app.isPackaged && process.env.NODE_ENV === 'development';
 const DEV_SERVER_URL = 'http://localhost:5173';
 const DIST_INDEX_PATH = path.join(__dirname, '..', 'dist', 'index.html');
 const DIST_INDEX_URL = pathToFileURL(DIST_INDEX_PATH).href;
@@ -120,6 +120,7 @@ function createMainWindow() {
     frame: false,
     show: false,
     title: 'STORM Browser',
+    icon: path.join(__dirname, '..', 'src', 'assets', 'icon.ico'),
     backgroundColor: '#060b18',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
