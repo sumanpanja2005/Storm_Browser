@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">STORM Browser</string>
+    <string name="tagline">Your Web. Your Way.</string>
+    <string name="address_hint">Search or enter a website address</string>
+    <string name="home_search_hint">Search the web or enter a URL</string>
+    <string name="quick_access_title">QUICK ACCESS</string>
+</resources>

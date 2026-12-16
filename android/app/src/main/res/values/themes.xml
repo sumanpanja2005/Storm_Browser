@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.STORMBrowser" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/storm_accent_primary</item>
+        <item name="colorOnPrimary">@color/storm_text_main</item>
+        <item name="colorSurface">@color/storm_bg_secondary</item>
+        <item name="android:colorBackground">@color/storm_bg_main</item>
+        <item name="android:statusBarColor">@color/storm_bg_main</item>
+        <item name="android:navigationBarColor">@color/storm_bg_secondary</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

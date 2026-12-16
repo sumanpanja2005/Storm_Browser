@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="storm_bg_main">#060B18</color>
+    <color name="storm_bg_secondary">#10182A</color>
+    <color name="storm_bg_card">#131E33</color>
+    <color name="storm_accent_primary">#3478F6</color>
+    <color name="storm_accent_secondary">#65A5FF</color>
+    <color name="storm_text_main">#F5F7FC</color>
+    <color name="storm_text_secondary">#929FB5</color>
+    <color name="storm_border_subtle">#1C2842</color>
+    <color name="storm_success">#34D399</color>
+    <color name="storm_error">#FB7185</color>
+</resources>

@@ -26,3 +26,9 @@ Thumbs.db
 # IDE
 .vscode/
 .idea/
+
+# Android build artifacts
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/

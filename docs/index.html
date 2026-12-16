@@ -208,31 +208,38 @@
           </svg>
         </div>
 
-        <div class="pill" id="release-pill">Windows 64-bit &bull; Electron + Chromium</div>
+        <div class="pill" id="release-pill">Windows x64 &amp; Android Mobile &bull; v0.1.0</div>
         <h1>STORM Browser</h1>
         <p class="tagline">
-          Your Web. Your Way. A modern, privacy-focused Windows desktop browser built on Chromium
-          <code>WebContentsView</code>, React, and Tailwind CSS.
+          Your Web. Your Way. A modern, privacy-focused browser for Windows desktop and Android
+          mobile.
         </p>
 
         <div class="actions">
           <a
             id="btn-installer"
             class="btn-primary"
-            href="https://github.com/sumanpanja2005/Storm_Browser/releases/latest"
+            href="https://github.com/sumanpanja2005/Storm_Browser/releases/download/v0.1.0/STORM-Browser-Setup-0.1.0-x64.exe"
           >
-            Download Windows Installer (.exe)
+            Download for Windows (.exe)
+          </a>
+          <a
+            id="btn-android"
+            class="btn-primary"
+            href="https://github.com/sumanpanja2005/Storm_Browser/releases/download/v0.1.0/STORM-Browser-0.1.0-android.apk"
+          >
+            Download for Android (.apk)
           </a>
           <a
             id="btn-portable"
             class="btn-secondary"
-            href="https://github.com/sumanpanja2005/Storm_Browser/releases"
+            href="https://github.com/sumanpanja2005/Storm_Browser/releases/download/v0.1.0/STORM-Browser-Portable-0.1.0-x64.exe"
           >
-            Portable Version &amp; Releases
+            Windows Portable (.exe)
           </a>
         </div>
         <p class="meta" id="release-meta">
-          Free &amp; open source for Windows 10/11 (x64). Unsigned preview builds may prompt Windows SmartScreen ("More info &rarr; Run anyway").
+          Free &amp; open source for Windows 10/11 (x64) and Android 8.0+. Preview builds are self-signed.
         </p>
       </section>
 
@@ -271,16 +278,20 @@
         .then((release) => {
           if (!release || !Array.isArray(release.assets)) return;
           const setupAsset = release.assets.find((a) => /Setup.*\.exe$/i.test(a.name));
+          const androidAsset = release.assets.find((a) => /\.apk$/i.test(a.name));
           const portableAsset = release.assets.find((a) => /Portable.*\.exe$/i.test(a.name));
           if (setupAsset) {
             document.getElementById('btn-installer').href = setupAsset.browser_download_url;
+          }
+          if (androidAsset) {
+            document.getElementById('btn-android').href = androidAsset.browser_download_url;
           }
           if (portableAsset) {
             document.getElementById('btn-portable').href = portableAsset.browser_download_url;
           }
           if (release.tag_name) {
             document.getElementById('release-pill').textContent =
-              'Latest Release ' + release.tag_name + ' • Windows x64';
+              'Latest Release ' + release.tag_name + ' • Windows x64 & Android';
           }
         })
         .catch(() => {});
