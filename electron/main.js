@@ -1,16 +1,25 @@
+const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { app, BrowserWindow, WebContentsView, ipcMain, session } = require('electron');
 const { TabManager } = require('./tabManager');
 const { SearchService, SUPPORTED_CATEGORIES } = require('./searchService');
+const {
+  DEFAULT_SEARCH_ENGINE,
+  SEARCH_ENGINES,
+  isValidSearchEngine,
+  normalizeSearchEngine,
+} = require('./urlResolver');
 
 const isDev = !app.isPackaged && process.env.NODE_ENV === 'development';
+const isMac = process.platform === 'darwin';
 const DEV_SERVER_URL = 'http://localhost:5173';
 const DIST_INDEX_PATH = path.join(__dirname, '..', 'dist', 'index.html');
 const DIST_INDEX_URL = pathToFileURL(DIST_INDEX_PATH).href;
 const CHROME_TOP_OFFSET_PX = 132; // TitleBar (44) + TabBar (40) + NavigationToolbar (48)
 const TAB_ID_PATTERN = /^tab-\d+$/;
 const MAX_URL_INPUT_LENGTH = 8192;
+const MAX_FIND_QUERY_LENGTH = 512;
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
@@ -18,7 +27,44 @@ let mainWindow = null;
 /** @type {TabManager | null} */
 let tabManager = null;
 
-const searchService = new SearchService({ isDev });
+/** @type {{ defaultSearchEngine: string }} */
+let appSettings = { defaultSearchEngine: DEFAULT_SEARCH_ENGINE };
+
+function getSettingsFilePath() {
+  return path.join(app.getPath('userData'), 'storm-settings.json');
+}
+
+function loadSettings() {
+  try {
+    const filePath = getSettingsFilePath();
+    if (!fs.existsSync(filePath)) {
+      return { defaultSearchEngine: DEFAULT_SEARCH_ENGINE };
+    }
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return {
+      defaultSearchEngine: normalizeSearchEngine(raw?.defaultSearchEngine),
+    };
+  } catch {
+    return { defaultSearchEngine: DEFAULT_SEARCH_ENGINE };
+  }
+}
+
+function saveSettings(nextSettings) {
+  const sanitized = {
+    defaultSearchEngine: normalizeSearchEngine(nextSettings?.defaultSearchEngine),
+  };
+  appSettings = sanitized;
+  try {
+    const filePath = getSettingsFilePath();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(sanitized, null, 2), 'utf8');
+  } catch (error) {
+    console.warn('[STORM] Failed to persist settings:', error?.message);
+  }
+  return sanitized;
+}
+
+const searchService = new SearchService({ isDev, defaultSearchEngine: DEFAULT_SEARCH_ENGINE });
 
 /**
  * Verify that an IPC message originated from the trusted application UI window.
@@ -111,6 +157,120 @@ function emitBrowserState(state) {
   }
 }
 
+function emitUiCommand(command) {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.focus();
+    mainWindow.webContents.send('storm:ui-command', { command });
+  }
+}
+
+/**
+ * Shared application-level shortcut handler for both the React shell and every WebContentsView.
+ * Returns true if the input event was consumed as a browser shortcut.
+ */
+function handleShortcutInput(input, event) {
+  if (!input || input.type !== 'keyDown' || !tabManager || !mainWindow || mainWindow.isDestroyed()) {
+    return false;
+  }
+
+  const key = typeof input.key === 'string' ? input.key.toLowerCase() : '';
+  const code = typeof input.code === 'string' ? input.code : '';
+  const primaryMod = isMac ? Boolean(input.meta) : Boolean(input.control);
+  const hasSecondaryConflicts = isMac ? Boolean(input.control) : Boolean(input.meta);
+
+  // Alt + Left / Right -> History navigation (do not collide with AltGr)
+  if (input.alt && !input.control && !input.meta && !input.shift) {
+    if (key === 'arrowleft') {
+      event.preventDefault();
+      tabManager.goBack();
+      return true;
+    }
+    if (key === 'arrowright') {
+      event.preventDefault();
+      tabManager.goForward();
+      return true;
+    }
+  }
+
+  // F5 -> Reload active tab
+  if (key === 'f5' && !input.alt && !input.control && !input.meta) {
+    event.preventDefault();
+    tabManager.reloadTab();
+    return true;
+  }
+
+  // Ctrl + Tab / Ctrl + Shift + Tab -> Switch tabs (uses Control on all platforms)
+  if (input.control && !input.alt && !input.meta && key === 'tab') {
+    event.preventDefault();
+    tabManager.switchRelativeTab(input.shift ? -1 : 1);
+    return true;
+  }
+
+  // Ignore AltGr / conflicting modifier chords for primary browser shortcuts
+  if (!primaryMod || input.alt || hasSecondaryConflicts) {
+    return false;
+  }
+
+  if (key === 't' && !input.shift) {
+    event.preventDefault();
+    tabManager.createTab({ activate: true });
+    emitUiCommand('focus-address-bar');
+    return true;
+  }
+
+  if (key === 'w' && !input.shift) {
+    event.preventDefault();
+    const activeTab = tabManager.getActiveTab();
+    if (activeTab?.id) {
+      tabManager.closeTab(activeTab.id);
+    }
+    return true;
+  }
+
+  if (key === 'r' && !input.shift) {
+    event.preventDefault();
+    tabManager.reloadTab();
+    return true;
+  }
+
+  if (key === 'l' && !input.shift) {
+    event.preventDefault();
+    emitUiCommand('focus-address-bar');
+    return true;
+  }
+
+  if (key === 'f' && !input.shift) {
+    event.preventDefault();
+    emitUiCommand('open-find');
+    return true;
+  }
+
+  // Zoom in: Ctrl++ / Ctrl+= / NumpadAdd
+  if (key === '+' || key === '=' || code === 'Equal' || code === 'NumpadAdd') {
+    event.preventDefault();
+    tabManager.zoomIn();
+    return true;
+  }
+
+  // Zoom out: Ctrl+- / Ctrl+_ / NumpadSubtract
+  if (key === '-' || key === '_' || code === 'Minus' || code === 'NumpadSubtract') {
+    event.preventDefault();
+    tabManager.zoomOut();
+    return true;
+  }
+
+  // Reset zoom: Ctrl+0 / Numpad0
+  if (key === '0' || code === 'Digit0' || code === 'Numpad0') {
+    if (!input.shift) {
+      event.preventDefault();
+      tabManager.resetZoom();
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -133,7 +293,15 @@ function createMainWindow() {
     },
   });
 
-  tabManager = new TabManager(mainWindow, searchService, emitBrowserState);
+  tabManager = new TabManager(mainWindow, searchService, emitBrowserState, {
+    isDev,
+    defaultSearchEngine: appSettings.defaultSearchEngine,
+    onShortcutInput: handleShortcutInput,
+  });
+
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    handleShortcutInput(input, event);
+  });
 
   // Block popups and untrusted navigations in the application shell UI window.
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -393,9 +561,79 @@ function registerIpcHandlers() {
     if (!tabManager) return { ok: false };
     return tabManager.setViewsSuppressed(Boolean(suppressed));
   });
+
+  ipcMain.handle('storm:browser-find-in-page', (event, payload) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false, error: 'Tab manager unavailable.' };
+    if (!payload || typeof payload !== 'object') {
+      return { ok: false, error: 'Invalid find payload.' };
+    }
+    const query = typeof payload.query === 'string' ? payload.query : '';
+    if (query.length > MAX_FIND_QUERY_LENGTH) {
+      return { ok: false, error: 'Find query is too long.' };
+    }
+    return tabManager.findInPage(query, {
+      forward: payload.forward !== false,
+      findNext: Boolean(payload.findNext),
+    });
+  });
+
+  ipcMain.handle('storm:browser-stop-find', (event, keepOpen) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false };
+    return tabManager.stopFindInPage(Boolean(keepOpen));
+  });
+
+  ipcMain.handle('storm:browser-set-zoom', (event, action) => {
+    assertTrustedSender(event);
+    if (!tabManager) return { ok: false };
+    if (action === 'in') return tabManager.zoomIn();
+    if (action === 'out') return tabManager.zoomOut();
+    if (action === 'reset') return tabManager.resetZoom();
+    return { ok: false, error: 'Invalid zoom action.' };
+  });
+
+  ipcMain.handle('storm:settings-get', (event) => {
+    assertTrustedSender(event);
+    return {
+      defaultSearchEngine: appSettings.defaultSearchEngine,
+      searchEngines: Object.values(SEARCH_ENGINES),
+      hasNativeSearchProvider: searchService.hasConfiguredProvider(),
+    };
+  });
+
+  ipcMain.handle('storm:settings-set', (event, partial) => {
+    assertTrustedSender(event);
+    if (!partial || typeof partial !== 'object') {
+      return { ok: false, error: 'Invalid settings payload.' };
+    }
+    if (partial.defaultSearchEngine !== undefined) {
+      if (!isValidSearchEngine(partial.defaultSearchEngine)) {
+        return { ok: false, error: 'Unsupported search engine.' };
+      }
+      const next = saveSettings({
+        ...appSettings,
+        defaultSearchEngine: partial.defaultSearchEngine,
+      });
+      searchService.setDefaultSearchEngine(next.defaultSearchEngine);
+      if (tabManager) {
+        tabManager.setDefaultSearchEngine(next.defaultSearchEngine);
+      }
+    }
+    return {
+      ok: true,
+      settings: {
+        defaultSearchEngine: appSettings.defaultSearchEngine,
+        searchEngines: Object.values(SEARCH_ENGINES),
+        hasNativeSearchProvider: searchService.hasConfiguredProvider(),
+      },
+    };
+  });
 }
 
 app.whenReady().then(() => {
+  appSettings = loadSettings();
+  searchService.setDefaultSearchEngine(appSettings.defaultSearchEngine);
   configureSessionSecurity();
   registerIpcHandlers();
   createMainWindow();

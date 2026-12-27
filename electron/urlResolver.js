@@ -1,5 +1,60 @@
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
 
+const DEFAULT_SEARCH_ENGINE = 'google';
+
+const SEARCH_ENGINES = Object.freeze({
+  google: Object.freeze({
+    id: 'google',
+    label: 'Google',
+    description: 'Google Web Search',
+  }),
+  duckduckgo: Object.freeze({
+    id: 'duckduckgo',
+    label: 'DuckDuckGo',
+    description: 'Privacy-focused web search',
+  }),
+  brave: Object.freeze({
+    id: 'brave',
+    label: 'Brave Search',
+    description: 'Independent privacy-first search',
+  }),
+});
+
+function isValidSearchEngine(engineId) {
+  return typeof engineId === 'string' && Object.prototype.hasOwnProperty.call(SEARCH_ENGINES, engineId);
+}
+
+function normalizeSearchEngine(engineId) {
+  return isValidSearchEngine(engineId) ? engineId : DEFAULT_SEARCH_ENGINE;
+}
+
+/**
+ * Build a direct browser search URL for the selected search engine and category.
+ */
+function buildWebSearchUrl(query, category = 'all', engineId = DEFAULT_SEARCH_ENGINE) {
+  const q = encodeURIComponent(String(query || '').trim());
+  const engine = normalizeSearchEngine(engineId);
+
+  if (engine === 'duckduckgo') {
+    if (category === 'images') return `https://duckduckgo.com/?q=${q}&iax=images&ia=images`;
+    if (category === 'videos') return `https://duckduckgo.com/?q=${q}&iax=videos&ia=videos`;
+    if (category === 'news') return `https://duckduckgo.com/?q=${q}&iar=news&ia=news`;
+    return `https://duckduckgo.com/?q=${q}`;
+  }
+
+  if (engine === 'brave') {
+    if (category === 'images') return `https://search.brave.com/images?q=${q}`;
+    if (category === 'videos') return `https://search.brave.com/videos?q=${q}`;
+    if (category === 'news') return `https://search.brave.com/news?q=${q}`;
+    return `https://search.brave.com/search?q=${q}`;
+  }
+
+  if (category === 'images') return `https://www.google.com/search?tbm=isch&q=${q}`;
+  if (category === 'videos') return `https://www.google.com/search?tbm=vid&q=${q}`;
+  if (category === 'news') return `https://www.google.com/search?tbm=nws&q=${q}`;
+  return `https://www.google.com/search?q=${q}`;
+}
+
 /**
  * Check whether an absolute URL uses a permitted web protocol (http/https only).
  */
@@ -61,7 +116,7 @@ function looksLikeHost(hostPortion) {
  *   | { ok: false, error: string }
  * }
  */
-function resolveNavigationInput(rawInput) {
+function resolveNavigationInput(rawInput, searchEngine = DEFAULT_SEARCH_ENGINE) {
   if (typeof rawInput !== 'string') {
     return { ok: false, error: 'Navigation input must be a string.' };
   }
@@ -86,7 +141,7 @@ function resolveNavigationInput(rawInput) {
         ok: true,
         kind: 'search',
         query: q,
-        url: `https://www.google.com/search?q=${encodeURIComponent(q)}`,
+        url: buildWebSearchUrl(q, 'all', searchEngine),
       };
     } catch {
       return { ok: false, error: 'Malformed STORM search URL.' };
@@ -146,11 +201,16 @@ function resolveNavigationInput(rawInput) {
     ok: true,
     kind: 'search',
     query: trimmed,
-    url: `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`,
+    url: buildWebSearchUrl(trimmed, 'all', searchEngine),
   };
 }
 
 module.exports = {
   isAllowedWebUrl,
   resolveNavigationInput,
+  DEFAULT_SEARCH_ENGINE,
+  SEARCH_ENGINES,
+  isValidSearchEngine,
+  normalizeSearchEngine,
+  buildWebSearchUrl,
 };

@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const MAXIMIZE_CHANNEL = 'storm:window-maximized-changed';
 const BROWSER_STATE_CHANNEL = 'storm:browser-state-changed';
+const UI_COMMAND_CHANNEL = 'storm:ui-command';
 
 /**
  * Strictly scoped bridge exposed to the React shell renderer.
@@ -43,6 +44,10 @@ const stormAPI = Object.freeze({
     setViewBounds: (bounds) => ipcRenderer.invoke('storm:browser-set-view-bounds', bounds),
     setViewsSuppressed: (suppressed) =>
       ipcRenderer.invoke('storm:browser-set-views-suppressed', Boolean(suppressed)),
+    findInPage: (payload) => ipcRenderer.invoke('storm:browser-find-in-page', payload),
+    stopFindInPage: (keepOpen) =>
+      ipcRenderer.invoke('storm:browser-stop-find', Boolean(keepOpen)),
+    setZoom: (action) => ipcRenderer.invoke('storm:browser-set-zoom', action),
     onStateChanged: (callback) => {
       if (typeof callback !== 'function') {
         return () => {};
@@ -53,6 +58,20 @@ const stormAPI = Object.freeze({
         ipcRenderer.removeListener(BROWSER_STATE_CHANNEL, listener);
       };
     },
+    onUiCommand: (callback) => {
+      if (typeof callback !== 'function') {
+        return () => {};
+      }
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on(UI_COMMAND_CHANNEL, listener);
+      return () => {
+        ipcRenderer.removeListener(UI_COMMAND_CHANNEL, listener);
+      };
+    },
+  }),
+  settings: Object.freeze({
+    get: () => ipcRenderer.invoke('storm:settings-get'),
+    set: (partial) => ipcRenderer.invoke('storm:settings-set', partial),
   }),
 });
 

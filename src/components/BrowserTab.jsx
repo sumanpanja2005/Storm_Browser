@@ -14,6 +14,23 @@ export default function BrowserTab({ tab, isActive, onSelect, onClose }) {
     onClose(tab.id);
   };
 
+  const handleMouseDown = (event) => {
+    if (event.button === 1) {
+      // Prevent browser middle-click auto-scroll cursor
+      event.preventDefault();
+    }
+  };
+
+  const handleAuxClick = (event) => {
+    if (event.button === 1) {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose(tab.id);
+    }
+  };
+
+  const tooltip = tab.url ? `${tab.title}\n${tab.url}` : tab.title;
+
   const renderLeadingIcon = () => {
     if (tab.isLoading) {
       return (
@@ -71,7 +88,10 @@ export default function BrowserTab({ tab, isActive, onSelect, onClose }) {
       role="tab"
       aria-selected={isActive}
       tabIndex={0}
+      title={tooltip}
       onClick={() => onSelect(tab.id)}
+      onMouseDown={handleMouseDown}
+      onAuxClick={handleAuxClick}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();

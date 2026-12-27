@@ -1,6 +1,12 @@
 const fs = require('fs');
 const path = require('path');
-const { isAllowedWebUrl } = require('./urlResolver');
+const {
+  isAllowedWebUrl,
+  buildWebSearchUrl,
+  DEFAULT_SEARCH_ENGINE,
+  SEARCH_ENGINES,
+  normalizeSearchEngine,
+} = require('./urlResolver');
 
 const SUPPORTED_CATEGORIES = new Set(['all', 'images', 'videos', 'news']);
 const REQUEST_TIMEOUT_MS = 12000;
@@ -36,11 +42,7 @@ function loadMainEnvFile() {
 loadMainEnvFile();
 
 function buildGoogleFallbackUrl(query, category = 'all') {
-  const q = encodeURIComponent(query);
-  if (category === 'images') return `https://www.google.com/search?tbm=isch&q=${q}`;
-  if (category === 'videos') return `https://www.google.com/search?tbm=vid&q=${q}`;
-  if (category === 'news') return `https://www.google.com/search?tbm=nws&q=${q}`;
-  return `https://www.google.com/search?q=${q}`;
+  return buildWebSearchUrl(query, category, 'google');
 }
 
 function extractDomain(rawUrl) {
@@ -444,23 +446,57 @@ function queryDevelopmentMockProvider({ query, category, page }) {
 }
 
 class SearchService {
-  constructor({ isDev = false } = {}) {
+  constructor({ isDev = false, defaultSearchEngine = DEFAULT_SEARCH_ENGINE } = {}) {
     this.isDev = Boolean(isDev);
+    this.defaultSearchEngine = normalizeSearchEngine(defaultSearchEngine);
   }
 
-  getConfiguredProviderInfo() {
-    if (process.env.STORM_SERPER_API_KEY) {
+  setDefaultSearchEngine(engineId) {
+    this.defaultSearchEngine = normalizeSearchEngine(engineId);
+    return this.defaultSearchEngine;
+  }
+
+  getDefaultSearchEngine() {
+    return this.defaultSearchEngine;
+  }
+
+  getConfiguredApiProviderId() {
+    const preferred = (process.env.STORM_SEARCH_PROVIDER || '').trim().toLowerCase();
+    if ((preferred === 'serper' || !preferred) && process.env.STORM_SERPER_API_KEY) {
+      return 'serper';
+    }
+    if ((preferred === 'brave' || !preferred) && process.env.STORM_BRAVE_API_KEY) {
+      return 'brave';
+    }
+    if (
+      (preferred === 'google-cse' || !preferred) &&
+      process.env.STORM_GOOGLE_API_KEY &&
+      process.env.STORM_GOOGLE_CSE_ID
+    ) {
+      return 'google-cse';
+    }
+    return null;
+  }
+
+  hasConfiguredProvider() {
+    return Boolean(this.getConfiguredApiProviderId());
+  }
+
+  getConfiguredProviderInfo(engineId = this.defaultSearchEngine) {
+    const apiProvider = this.getConfiguredApiProviderId();
+    if (apiProvider === 'serper') {
       return { id: 'serper', name: 'Google Search via Serper API', configured: true };
     }
-    if (process.env.STORM_BRAVE_API_KEY) {
+    if (apiProvider === 'brave') {
       return { id: 'brave', name: 'Brave Search API', configured: true };
     }
-    if (process.env.STORM_GOOGLE_API_KEY && process.env.STORM_GOOGLE_CSE_ID) {
+    if (apiProvider === 'google-cse') {
       return { id: 'google-cse', name: 'Google Custom Search JSON API (Legacy)', configured: true };
     }
+    const engine = SEARCH_ENGINES[normalizeSearchEngine(engineId)];
     return {
-      id: this.isDev ? 'mock-dev' : 'google-fallback',
-      name: this.isDev ? 'Development Mock Provider' : 'Google Web Search Fallback',
+      id: this.isDev ? 'mock-dev' : `web-${engine.id}`,
+      name: this.isDev ? 'Development Mock Provider' : `${engine.label} Web Search`,
       configured: false,
     };
   }
@@ -469,11 +505,12 @@ class SearchService {
    * Execute a search query through the configured provider.
    * Secrets remain strictly in the Main Process.
    */
-  async search({ query, category = 'all', page = 1 }) {
+  async search({ query, category = 'all', page = 1, engine = this.defaultSearchEngine }) {
     const cleanQuery = typeof query === 'string' ? query.trim() : '';
     const safeCategory = SUPPORTED_CATEGORIES.has(category) ? category : 'all';
     const safePage = Number.isInteger(page) && page >= 1 && page <= 10 ? page : 1;
-    const fallbackSearchUrl = buildGoogleFallbackUrl(cleanQuery || 'storm', safeCategory);
+    const safeEngine = normalizeSearchEngine(engine);
+    const fallbackSearchUrl = buildWebSearchUrl(cleanQuery || 'storm', safeCategory, safeEngine);
 
     if (!cleanQuery) {
       return {
@@ -485,34 +522,31 @@ class SearchService {
         results: [],
         error: 'Search query cannot be empty.',
         fallbackSearchUrl,
-        provider: this.getConfiguredProviderInfo(),
+        shouldFallbackToWeb: false,
+        provider: this.getConfiguredProviderInfo(safeEngine),
       };
     }
 
-    const preferred = (process.env.STORM_SEARCH_PROVIDER || '').trim().toLowerCase();
+    const apiProvider = this.getConfiguredApiProviderId();
 
     try {
       let data = null;
 
-      if ((preferred === 'serper' || !preferred) && process.env.STORM_SERPER_API_KEY) {
+      if (apiProvider === 'serper') {
         data = await querySerperProvider({
           query: cleanQuery,
           category: safeCategory,
           page: safePage,
           apiKey: process.env.STORM_SERPER_API_KEY,
         });
-      } else if ((preferred === 'brave' || !preferred) && process.env.STORM_BRAVE_API_KEY) {
+      } else if (apiProvider === 'brave') {
         data = await queryBraveProvider({
           query: cleanQuery,
           category: safeCategory,
           page: safePage,
           apiKey: process.env.STORM_BRAVE_API_KEY,
         });
-      } else if (
-        (preferred === 'google-cse' || !preferred) &&
-        process.env.STORM_GOOGLE_API_KEY &&
-        process.env.STORM_GOOGLE_CSE_ID
-      ) {
+      } else if (apiProvider === 'google-cse') {
         data = await queryGoogleCseProvider({
           query: cleanQuery,
           category: safeCategory,
@@ -534,12 +568,12 @@ class SearchService {
           page: safePage,
           hasMore: false,
           results: [],
-          error:
-            'No live search API key is configured. Use the Google Search fallback below to view results in Chromium.',
+          error: null,
           fallbackSearchUrl,
+          shouldFallbackToWeb: true,
           provider: {
-            id: 'unconfigured',
-            name: 'Google Web Search Fallback',
+            id: `web-${safeEngine}`,
+            name: `${SEARCH_ENGINES[safeEngine].label} Web Search`,
             isMock: false,
             notice: null,
           },
@@ -555,6 +589,7 @@ class SearchService {
         results: data.results,
         provider: data.provider,
         fallbackSearchUrl,
+        shouldFallbackToWeb: false,
       };
     } catch (error) {
       return {
@@ -566,8 +601,9 @@ class SearchService {
         results: [],
         error: error?.message || 'Unable to retrieve search results from the configured provider.',
         fallbackSearchUrl,
+        shouldFallbackToWeb: Boolean(apiProvider),
         provider: {
-          ...this.getConfiguredProviderInfo(),
+          ...this.getConfiguredProviderInfo(safeEngine),
           isMock: false,
           notice: null,
         },
@@ -579,5 +615,8 @@ class SearchService {
 module.exports = {
   SearchService,
   SUPPORTED_CATEGORIES,
+  SEARCH_ENGINES,
+  DEFAULT_SEARCH_ENGINE,
   buildGoogleFallbackUrl,
+  buildWebSearchUrl,
 };

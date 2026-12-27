@@ -2,11 +2,8 @@ name: Build & Publish Android APK
 
 on:
   push:
-    branches:
-      - main
-    paths:
-      - 'android/**'
-      - '.github/workflows/android-release.yml'
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -19,6 +16,21 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VER="${TAG#v}"
+          else
+            VER=$(grep -E 'versionName\s*=\s*"[^"]+"' android/app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=STORM-Browser-${VER}-android.apk" >> "$GITHUB_OUTPUT"
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4
@@ -36,14 +48,15 @@ jobs:
         run: gradle assembleRelease --no-daemon
 
       - name: Prepare APK artifact
+        shell: bash
         run: |
           mkdir -p android-dist
-          cp android/app/build/outputs/apk/release/app-release.apk android-dist/STORM-Browser-0.1.0-android.apk
+          cp android/app/build/outputs/apk/release/app-release.apk "android-dist/${{ steps.version.outputs.apk_name }}"
 
-      - name: Attach APK to GitHub Release v0.1.0
+      - name: Attach APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.0
-          files: android-dist/STORM-Browser-0.1.0-android.apk
+          tag_name: ${{ steps.version.outputs.tag }}
+          files: android-dist/${{ steps.version.outputs.apk_name }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

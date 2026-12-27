@@ -2,11 +2,14 @@ import { useRef } from 'react';
 import { Search, Lock, Globe, X } from 'lucide-react';
 
 export default function AddressBar({
+  inputRef,
   value,
   onChange,
   onSubmit,
   onReset,
   isLoading = false,
+  zoomFactor = 1,
+  onResetZoom,
 }) {
   const justFocusedRef = useRef(false);
 
@@ -40,6 +43,8 @@ export default function AddressBar({
 
   const isHttps = typeof value === 'string' && value.startsWith('https://');
   const isHttp = typeof value === 'string' && value.startsWith('http://');
+  const zoomPercent = Math.round((Number.isFinite(zoomFactor) ? zoomFactor : 1) * 100);
+  const showZoomBadge = zoomPercent !== 100;
 
   return (
     <form onSubmit={handleSubmit} className="relative flex flex-1 items-center">
@@ -56,6 +61,7 @@ export default function AddressBar({
         )}
 
         <input
+          ref={inputRef}
           type="text"
           value={value}
           onChange={(event) => onChange(event.target.value)}
@@ -66,6 +72,18 @@ export default function AddressBar({
           aria-label="Search or enter a website address"
           className="w-full bg-transparent text-[13px] text-[#F5F7FC] placeholder-[#929FB5]/75 outline-none"
         />
+
+        {showZoomBadge && (
+          <button
+            type="button"
+            onClick={onResetZoom}
+            title="Reset zoom (Ctrl+0)"
+            aria-label={`Current zoom ${zoomPercent}%. Click to reset zoom.`}
+            className="shrink-0 cursor-pointer rounded-md border border-[#3478F6]/35 bg-[#3478F6]/15 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[#65A5FF] transition-colors hover:bg-[#3478F6]/25"
+          >
+            {zoomPercent}%
+          </button>
+        )}
 
         {value && (
           <button

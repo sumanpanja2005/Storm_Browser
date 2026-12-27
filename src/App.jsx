@@ -5,6 +5,7 @@ import TabBar from './components/TabBar';
 import NavigationToolbar from './components/NavigationToolbar';
 import Sidebar from './components/Sidebar';
 import AIAssistantPanel from './components/AIAssistantPanel';
+import FindBar from './components/FindBar';
 import HomePage from './pages/HomePage';
 
 const FALLBACK_TABS = [
@@ -33,13 +34,26 @@ export default function App() {
   const [isAiOpen, setIsAiOpen] = useState(false);
   const [isToolbarMenuOpen, setIsToolbarMenuOpen] = useState(false);
   const [navigationAlert, setNavigationAlert] = useState(null);
+  const [isFindOpen, setIsFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findFocusTrigger, setFindFocusTrigger] = useState(0);
+  const [settings, setSettings] = useState({
+    defaultSearchEngine: 'google',
+    searchEngines: [
+      { id: 'google', label: 'Google', description: 'Google Web Search' },
+      { id: 'duckduckgo', label: 'DuckDuckGo', description: 'Privacy-focused web search' },
+      { id: 'brave', label: 'Brave Search', description: 'Independent privacy-first search' },
+    ],
+  });
 
   const viewportRef = useRef(null);
+  const addressInputRef = useRef(null);
   const browserAPI = window.stormAPI?.browser;
+  const settingsAPI = window.stormAPI?.settings;
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) || tabs[0];
 
-  // Fetch system info & initial Electron tab state, and subscribe to live WebContentsView updates
+  // Fetch system info, persisted settings & initial Electron tab state, and subscribe to live updates
   useEffect(() => {
     let mounted = true;
 
@@ -48,6 +62,17 @@ export default function App() {
         .getAppInfo()
         .then((info) => {
           if (mounted) setAppInfo(info);
+        })
+        .catch(() => {});
+    }
+
+    if (settingsAPI?.get) {
+      settingsAPI
+        .get()
+        .then((loaded) => {
+          if (mounted && loaded?.defaultSearchEngine) {
+            setSettings(loaded);
+          }
         })
         .catch(() => {});
     }
@@ -67,7 +92,7 @@ export default function App() {
       })
       .catch(() => {});
 
-    const unsubscribe = browserAPI.onStateChanged((state) => {
+    const unsubscribeState = browserAPI.onStateChanged((state) => {
       if (!mounted || !state?.tabs?.length) return;
       setTabs(state.tabs);
       if (state.activeTabId) {
@@ -75,11 +100,27 @@ export default function App() {
       }
     });
 
+    const unsubscribeUiCommand = browserAPI.onUiCommand
+      ? browserAPI.onUiCommand((payload) => {
+          if (!mounted || !payload?.command) return;
+          if (payload.command === 'focus-address-bar') {
+            requestAnimationFrame(() => {
+              addressInputRef.current?.focus();
+              addressInputRef.current?.select();
+            });
+          } else if (payload.command === 'open-find') {
+            setIsFindOpen(true);
+            setFindFocusTrigger((n) => n + 1);
+          }
+        })
+      : () => {};
+
     return () => {
       mounted = false;
-      unsubscribe();
+      unsubscribeState();
+      unsubscribeUiCommand();
     };
-  }, [browserAPI]);
+  }, [browserAPI, settingsAPI]);
 
   // Keep the address bar synchronized when switching tabs, searching, or when Chromium navigates
   useLayoutEffect(() => {
@@ -120,7 +161,7 @@ export default function App() {
       observer.disconnect();
       window.removeEventListener('resize', syncViewportBounds);
     };
-  }, [browserAPI, syncViewportBounds, activeNav, navigationAlert]);
+  }, [browserAPI, syncViewportBounds, activeNav, navigationAlert, isFindOpen]);
 
   // Temporarily hide WebContentsView when non-home sidebar overlays or toolbar dropdowns are open
   useEffect(() => {
@@ -234,6 +275,46 @@ export default function App() {
     }
   };
 
+  const handleFindQueryChange = (nextQuery) => {
+    setFindQuery(nextQuery);
+    if (!browserAPI?.findInPage) return;
+    if (!nextQuery) {
+      browserAPI.stopFindInPage?.(true).catch(() => {});
+    } else {
+      browserAPI.findInPage({ query: nextQuery, forward: true, findNext: false }).catch(() => {});
+    }
+  };
+
+  const handleFindNext = () => {
+    if (!findQuery || !browserAPI?.findInPage) return;
+    browserAPI.findInPage({ query: findQuery, forward: true, findNext: true }).catch(() => {});
+  };
+
+  const handleFindPrev = () => {
+    if (!findQuery || !browserAPI?.findInPage) return;
+    browserAPI.findInPage({ query: findQuery, forward: false, findNext: true }).catch(() => {});
+  };
+
+  const handleCloseFind = () => {
+    setIsFindOpen(false);
+    setFindQuery('');
+    browserAPI?.stopFindInPage?.(false).catch(() => {});
+  };
+
+  const handleResetZoom = () => {
+    browserAPI?.setZoom?.('reset').catch(() => {});
+  };
+
+  const handleUpdateSearchEngine = async (engineId) => {
+    setSettings((prev) => ({ ...prev, defaultSearchEngine: engineId }));
+    if (settingsAPI?.set) {
+      const result = await settingsAPI.set({ defaultSearchEngine: engineId }).catch(() => null);
+      if (result?.ok && result.settings) {
+        setSettings(result.settings);
+      }
+    }
+  };
+
   const activeSearchQuery = searchQueries[activeTab?.id] ?? '';
   const setActiveSearchQuery = (value) => {
     if (!activeTab?.id) return;
@@ -253,6 +334,7 @@ export default function App() {
       />
 
       <NavigationToolbar
+        addressInputRef={addressInputRef}
         addressValue={addressInput}
         onAddressChange={setAddressInput}
         onAddressSubmit={handleNavigate}
@@ -263,6 +345,8 @@ export default function App() {
               : activeTab?.url || ''
           )
         }
+        zoomFactor={activeTab?.zoomFactor ?? 1}
+        onResetZoom={handleResetZoom}
         canGoBack={Boolean(activeTab?.canGoBack)}
         canGoForward={Boolean(activeTab?.canGoForward)}
         isLoading={Boolean(activeTab?.isLoading)}
@@ -311,20 +395,36 @@ export default function App() {
           appInfo={appInfo}
         />
 
-        <HomePage
-          viewportRef={viewportRef}
-          activeNav={activeNav}
-          onSelectNav={setActiveNav}
-          activeTab={activeTab}
-          searchQuery={activeSearchQuery}
-          onSearchQueryChange={setActiveSearchQuery}
-          onNavigate={handleNavigate}
-          onSearch={handleSearch}
-          onLoadMoreSearch={handleLoadMoreSearch}
-          onOpenExternalSearch={handleOpenExternalSearch}
-          onReload={handleReload}
-          onGoHome={handleGoHome}
-        />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <FindBar
+            isOpen={isFindOpen}
+            query={findQuery}
+            activeMatchOrdinal={activeTab?.findState?.activeMatchOrdinal || 0}
+            matches={activeTab?.findState?.matches || 0}
+            onQueryChange={handleFindQueryChange}
+            onFindNext={handleFindNext}
+            onFindPrev={handleFindPrev}
+            onClose={handleCloseFind}
+            focusTrigger={findFocusTrigger}
+          />
+
+          <HomePage
+            viewportRef={viewportRef}
+            activeNav={activeNav}
+            onSelectNav={setActiveNav}
+            activeTab={activeTab}
+            searchQuery={activeSearchQuery}
+            onSearchQueryChange={setActiveSearchQuery}
+            onNavigate={handleNavigate}
+            onSearch={handleSearch}
+            onLoadMoreSearch={handleLoadMoreSearch}
+            onOpenExternalSearch={handleOpenExternalSearch}
+            onReload={handleReload}
+            onGoHome={handleGoHome}
+            settings={settings}
+            onUpdateSearchEngine={handleUpdateSearchEngine}
+          />
+        </div>
 
         <AIAssistantPanel
           isOpen={isAiOpen}

@@ -46,10 +46,13 @@ function ToolbarIconButton({
 }
 
 export default function NavigationToolbar({
+  addressInputRef,
   addressValue,
   onAddressChange,
   onAddressSubmit,
   onAddressReset,
+  zoomFactor = 1,
+  onResetZoom,
   canGoBack,
   canGoForward,
   isLoading,
@@ -130,11 +133,14 @@ export default function NavigationToolbar({
       {/* Center rounded address & search bar */}
       <div className="mx-auto flex w-full max-w-3xl flex-1 items-center px-1">
         <AddressBar
+          inputRef={addressInputRef}
           value={addressValue}
           onChange={onAddressChange}
           onSubmit={onAddressSubmit}
           onReset={onAddressReset}
           isLoading={isLoading}
+          zoomFactor={zoomFactor}
+          onResetZoom={onResetZoom}
         />
       </div>
 
@@ -220,7 +226,7 @@ export default function NavigationToolbar({
                 className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-[#929FB5] transition-colors hover:bg-[#131E33] hover:text-[#F5F7FC]"
               >
                 <Settings className="h-3.5 w-3.5" />
-                Settings (Preview)
+                Settings
               </button>
             </div>
           )}

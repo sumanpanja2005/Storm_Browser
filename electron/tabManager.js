@@ -1,10 +1,114 @@
-const { WebContentsView, session } = require('electron');
-const { isAllowedWebUrl, resolveNavigationInput } = require('./urlResolver');
-const { buildGoogleFallbackUrl } = require('./searchService');
+const { WebContentsView, Menu, clipboard, session } = require('electron');
+const {
+  isAllowedWebUrl,
+  resolveNavigationInput,
+  buildWebSearchUrl,
+  DEFAULT_SEARCH_ENGINE,
+  normalizeSearchEngine,
+} = require('./urlResolver');
 
 const BROWSER_PARTITION = 'persist:storm-browser';
 const MIN_CHROME_TOP_OFFSET = 132; // TitleBar (44) + TabBar (40) + NavigationToolbar (48)
 const VIEW_BACKGROUND_COLOR = '#060b18';
+const ZOOM_STEPS = Object.freeze([0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]);
+
+const OFFLINE_ERROR_CODES = new Set([-106, -109, -21]); // INTERNET_DISCONNECTED, ADDRESS_UNREACHABLE, NETWORK_CHANGED
+const DNS_ERROR_CODES = new Set([-105, -137]); // NAME_NOT_RESOLVED, NAME_RESOLUTION_FAILED
+const TIMEOUT_ERROR_CODES = new Set([-7, -118, -324]); // TIMED_OUT, CONNECTION_TIMED_OUT, EMPTY_RESPONSE
+const CONNECTION_ERROR_CODES = new Set([-100, -101, -102, -104, -108]); // CLOSED, RESET, REFUSED, FAILED, INVALID_ADDRESS
+const INVALID_URL_ERROR_CODES = new Set([-300, -301, -302]); // INVALID_URL, DISALLOWED_URL_SCHEME, UNKNOWN_URL_SCHEME
+
+/**
+ * Translate raw Chromium load error codes into safe, user-friendly metadata without exposing internals.
+ */
+function classifyLoadError(errorCode, url) {
+  const code = Number.isFinite(errorCode) ? errorCode : -1;
+
+  if (OFFLINE_ERROR_CODES.has(code)) {
+    return {
+      errorCode: code,
+      errorKind: 'offline',
+      errorTitle: 'No internet connection',
+      errorDescription: 'Your device appears to be offline. Check your connection and try again.',
+      url: url || '',
+    };
+  }
+
+  if (DNS_ERROR_CODES.has(code)) {
+    return {
+      errorCode: code,
+      errorKind: 'dns',
+      errorTitle: 'Website address could not be found',
+      errorDescription: 'Check for typos in the address, or verify your internet connection.',
+      url: url || '',
+    };
+  }
+
+  if (INVALID_URL_ERROR_CODES.has(code)) {
+    return {
+      errorCode: code,
+      errorKind: 'invalid-url',
+      errorTitle: 'Invalid website address',
+      errorDescription: 'STORM could not open that address. Enter a valid HTTP or HTTPS URL.',
+      url: url || '',
+    };
+  }
+
+  if (TIMEOUT_ERROR_CODES.has(code)) {
+    return {
+      errorCode: code,
+      errorKind: 'timeout',
+      errorTitle: 'Connection timed out',
+      errorDescription: 'The website took too long to respond. Please try again in a moment.',
+      url: url || '',
+    };
+  }
+
+  if (code <= -200 && code >= -299) {
+    return {
+      errorCode: code,
+      errorKind: 'ssl',
+      errorTitle: 'Connection is not secure',
+      errorDescription: 'STORM could not establish a verified encrypted connection to this site.',
+      url: url || '',
+    };
+  }
+
+  if (CONNECTION_ERROR_CODES.has(code)) {
+    return {
+      errorCode: code,
+      errorKind: 'connection',
+      errorTitle: 'Unable to connect to this site',
+      errorDescription: 'The server refused or closed the connection unexpectedly.',
+      url: url || '',
+    };
+  }
+
+  return {
+    errorCode: code,
+    errorKind: 'generic',
+    errorTitle: "This site can't be reached",
+    errorDescription: 'STORM could not load this page. Check the address or try again.',
+    url: url || '',
+  };
+}
+
+function getNextZoomFactor(currentFactor, direction) {
+  const safeCurrent = Number.isFinite(currentFactor) ? currentFactor : 1.0;
+  if (direction === 0) return 1.0;
+
+  if (direction > 0) {
+    const next = ZOOM_STEPS.find((step) => step > safeCurrent + 0.001);
+    return next ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
+  }
+
+  for (let i = ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
+    if (ZOOM_STEPS[i] < safeCurrent - 0.001) {
+      return ZOOM_STEPS[i];
+    }
+  }
+  return ZOOM_STEPS[0];
+}
 
 function isSafeFaviconUrl(faviconUrl) {
   if (typeof faviconUrl !== 'string' || !faviconUrl) {
@@ -21,11 +125,19 @@ class TabManager {
    * @param {import('electron').BrowserWindow} mainWindow
    * @param {import('./searchService').SearchService} searchService
    * @param {(state: { tabs: Array<object>, activeTabId: string | null }) => void} onStateChanged
+   * @param {{
+   *   isDev?: boolean,
+   *   defaultSearchEngine?: string,
+   *   onShortcutInput?: (input: import('electron').Input, event: import('electron').Event) => boolean,
+   * }} [options]
    */
-  constructor(mainWindow, searchService, onStateChanged) {
+  constructor(mainWindow, searchService, onStateChanged, options = {}) {
     this.mainWindow = mainWindow;
     this.searchService = searchService;
     this.onStateChanged = onStateChanged;
+    this.isDev = Boolean(options.isDev);
+    this.defaultSearchEngine = normalizeSearchEngine(options.defaultSearchEngine || DEFAULT_SEARCH_ENGINE);
+    this.onShortcutInput = typeof options.onShortcutInput === 'function' ? options.onShortcutInput : null;
     /** @type {Array<object>} */
     this.tabs = [];
     /** @type {string | null} */
@@ -36,6 +148,18 @@ class TabManager {
 
     this.browserSession = this.#configureBrowserSession();
     this.createTab({ activate: true });
+  }
+
+  setDefaultSearchEngine(engineId) {
+    this.defaultSearchEngine = normalizeSearchEngine(engineId);
+    if (this.searchService && typeof this.searchService.setDefaultSearchEngine === 'function') {
+      this.searchService.setDefaultSearchEngine(this.defaultSearchEngine);
+    }
+    return this.defaultSearchEngine;
+  }
+
+  getDefaultSearchEngine() {
+    return this.defaultSearchEngine;
   }
 
   #configureBrowserSession() {
@@ -207,7 +331,73 @@ class TabManager {
       }
     };
 
-    const onDidFailLoad = (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    const onBeforeInputEvent = (event, input) => {
+      if (this.onShortcutInput) {
+        this.onShortcutInput(input, event);
+      }
+    };
+
+    const onFoundInPage = (_event, result) => {
+      const tab = this.#findTab(tabId);
+      if (!tab || tab.pageMode !== 'web') return;
+      const matches = Number.isFinite(result?.matches) ? result.matches : 0;
+      const activeMatchOrdinal = Number.isFinite(result?.activeMatchOrdinal)
+        ? result.activeMatchOrdinal
+        : 0;
+      tab.findState = {
+        ...tab.findState,
+        activeMatchOrdinal,
+        matches,
+      };
+      this.#emitState();
+    };
+
+    const onContextMenu = (_event, params) => {
+      const tab = this.#findTab(tabId);
+      if (!tab || !this.mainWindow || this.mainWindow.isDestroyed()) return;
+
+      const template = [
+        {
+          label: 'Back',
+          enabled: Boolean(tab.canGoBack),
+          click: () => this.goBack(tab.id),
+        },
+        {
+          label: 'Forward',
+          enabled: Boolean(tab.canGoForward),
+          click: () => this.goForward(tab.id),
+        },
+        {
+          label: 'Reload',
+          enabled: tab.pageMode === 'web',
+          click: () => this.reloadTab(tab.id),
+        },
+      ];
+
+      const linkUrl = typeof params?.linkURL === 'string' ? params.linkURL.trim() : '';
+      if (linkUrl && isAllowedWebUrl(linkUrl)) {
+        template.push(
+          { type: 'separator' },
+          {
+            label: 'Open Link in New Tab',
+            click: () => {
+              this.createTab({ url: linkUrl, activate: true });
+            },
+          },
+          {
+            label: 'Copy Link',
+            click: () => {
+              clipboard.writeText(linkUrl);
+            },
+          }
+        );
+      }
+
+      const menu = Menu.buildFromTemplate(template);
+      menu.popup({ window: this.mainWindow });
+    };
+
+    const onDidFailLoad = (_event, errorCode, _errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) {
         return;
       }
@@ -218,11 +408,7 @@ class TabManager {
       tab.awaitingInitialWebCommit = false;
       tab.canGoBack = tab.timelineIndex > 0;
       tab.canGoForward = tab.timelineIndex < tab.timeline.length - 1;
-      tab.loadError = {
-        errorCode,
-        errorDescription: errorDescription || 'Failed to load webpage',
-        url: validatedURL || tab.url,
-      };
+      tab.loadError = classifyLoadError(errorCode, validatedURL || tab.url);
       this.#syncVisibilityAndBounds();
       this.#emitState();
     };
@@ -231,9 +417,12 @@ class TabManager {
       const tab = this.#findTab(tabId);
       if (!tab || tab.pageMode !== 'web') return;
       tab.isLoading = false;
+      const reason = details?.reason === 'oom' ? 'out of memory' : 'unexpected interruption';
       tab.loadError = {
         errorCode: -1,
-        errorDescription: `The webpage process exited (${details?.reason || 'crashed'}).`,
+        errorKind: 'crashed',
+        errorTitle: 'Page stopped responding',
+        errorDescription: `This webpage closed due to ${reason}. Select Retry to reload it.`,
         url: tab.url,
       };
       this.#syncVisibilityAndBounds();
@@ -248,6 +437,9 @@ class TabManager {
       }
     };
 
+    wc.on('before-input-event', onBeforeInputEvent);
+    wc.on('found-in-page', onFoundInPage);
+    wc.on('context-menu', onContextMenu);
     wc.on('did-start-loading', onStartLoading);
     wc.on('did-stop-loading', onStopLoading);
     wc.on('did-navigate', onDidNavigate);
@@ -263,6 +455,9 @@ class TabManager {
       wc.removeListener('will-navigate', onWillNavigate);
       wc.removeListener('will-redirect', onWillRedirect);
       wc.removeListener('will-attach-webview', onWillAttachWebview);
+      wc.removeListener('before-input-event', onBeforeInputEvent);
+      wc.removeListener('found-in-page', onFoundInPage);
+      wc.removeListener('context-menu', onContextMenu);
       wc.removeListener('did-start-loading', onStartLoading);
       wc.removeListener('did-stop-loading', onStopLoading);
       wc.removeListener('did-navigate', onDidNavigate);
@@ -337,6 +532,8 @@ class TabManager {
       canGoForward: tab.canGoForward,
       loadError: tab.loadError,
       searchState: tab.searchState,
+      zoomFactor: tab.zoomFactor,
+      findState: tab.findState,
       isActive: tab.id === this.activeTabId,
     };
   }
@@ -387,6 +584,8 @@ class TabManager {
       canGoForward: false,
       loadError: null,
       searchState: null,
+      zoomFactor: 1.0,
+      findState: { isOpen: false, query: '', activeMatchOrdinal: 0, matches: 0 },
       timeline: [{ kind: 'home' }],
       timelineIndex: 0,
       awaitingInitialWebCommit: false,
@@ -420,6 +619,15 @@ class TabManager {
     this.#syncVisibilityAndBounds();
     this.#emitState();
     return { ok: true, state: this.getState() };
+  }
+
+  switchRelativeTab(offset) {
+    if (this.tabs.length <= 1) return { ok: false };
+    const step = Number.isFinite(offset) && offset < 0 ? -1 : 1;
+    const currentIndex = this.tabs.findIndex((t) => t.id === this.activeTabId);
+    const baseIndex = currentIndex === -1 ? 0 : currentIndex;
+    const nextIndex = (baseIndex + step + this.tabs.length) % this.tabs.length;
+    return this.switchTab(this.tabs[nextIndex].id);
   }
 
   closeTab(tabId) {
@@ -460,7 +668,7 @@ class TabManager {
       return { ok: false, error: 'No active tab available.' };
     }
 
-    const resolved = resolveNavigationInput(rawInput);
+    const resolved = resolveNavigationInput(rawInput, this.defaultSearchEngine);
     if (!resolved.ok) {
       return resolved;
     }
@@ -492,6 +700,12 @@ class TabManager {
       return { ok: false, error: 'Search query cannot be empty.' };
     }
 
+    // In packaged builds without configured API keys, perform a direct web search in Chromium.
+    if (!this.isDev && !this.searchService.hasConfiguredProvider()) {
+      const directSearchUrl = buildWebSearchUrl(query, category, this.defaultSearchEngine);
+      return this.#navigateWebUrl(tab, directSearchUrl);
+    }
+
     const append = Boolean(options?.append);
     const page = append ? Number(options?.page || (tab.searchState?.page || 1) + 1) : 1;
     const pushHistory = options?.pushHistory !== false && !append;
@@ -500,6 +714,8 @@ class TabManager {
     if (wc && !wc.isDestroyed() && wc.isLoading()) {
       wc.stop();
     }
+
+    const fallbackSearchUrl = buildWebSearchUrl(query, category, this.defaultSearchEngine);
 
     if (pushHistory) {
       const currentEntry = tab.timeline[tab.timelineIndex];
@@ -537,19 +753,36 @@ class TabManager {
       results: previousResults,
       hasMore: false,
       error: null,
-      provider: this.searchService.getConfiguredProviderInfo(),
-      fallbackSearchUrl: buildGoogleFallbackUrl(query, category),
+      provider: this.searchService.getConfiguredProviderInfo(this.defaultSearchEngine),
+      fallbackSearchUrl,
     };
 
     this.#syncVisibilityAndBounds();
     this.#emitState();
 
-    const response = await this.searchService.search({ query, category, page });
+    const response = await this.searchService.search({
+      query,
+      category,
+      page,
+      engine: this.defaultSearchEngine,
+    });
 
     // Ignore stale responses if the tab moved on or closed
     const latestTab = this.#findTab(tab.id);
     if (!latestTab || latestTab.searchRequestSeq !== requestSeq || latestTab.pageMode !== 'search') {
       return { ok: false, cancelled: true };
+    }
+
+    // Automatically fall back to direct Chromium web search when provider is unconfigured or fails on initial query
+    if (!append && !response.ok && response.shouldFallbackToWeb) {
+      const targetSearchUrl = response.fallbackSearchUrl || fallbackSearchUrl;
+      // Replace the temporary search timeline entry so Back returns cleanly to the previous page
+      const currentEntry = latestTab.timeline[latestTab.timelineIndex];
+      if (currentEntry && currentEntry.kind === 'search') {
+        latestTab.timeline.splice(latestTab.timelineIndex, 1);
+        latestTab.timelineIndex = Math.max(0, latestTab.timelineIndex - 1);
+      }
+      return this.#navigateWebUrl(latestTab, targetSearchUrl);
     }
 
     latestTab.isLoading = false;
@@ -565,7 +798,7 @@ class TabManager {
       hasMore: Boolean(response.hasMore),
       error: response.ok ? null : response.error || 'Search failed.',
       provider: response.provider || null,
-      fallbackSearchUrl: response.fallbackSearchUrl || buildGoogleFallbackUrl(query, category),
+      fallbackSearchUrl: response.fallbackSearchUrl || fallbackSearchUrl,
     };
 
     const currentEntry = latestTab.timeline[latestTab.timelineIndex];
@@ -582,7 +815,7 @@ class TabManager {
     if (!tab) return { ok: false, error: 'Tab not found.' };
     const cleanQuery = typeof query === 'string' ? query.trim() : '';
     if (!cleanQuery) return { ok: false, error: 'Search query cannot be empty.' };
-    const fallbackUrl = buildGoogleFallbackUrl(cleanQuery, category);
+    const fallbackUrl = buildWebSearchUrl(cleanQuery, category, this.defaultSearchEngine);
     return this.#navigateWebUrl(tab, fallbackUrl);
   }
 
@@ -612,15 +845,12 @@ class TabManager {
     this.#syncVisibilityAndBounds();
     this.#emitState();
 
+    targetTab.webContentsView.webContents.setZoomFactor(targetTab.zoomFactor || 1.0);
     targetTab.webContentsView.webContents.loadURL(url).catch((error) => {
       if (error && error.errno === -3) return;
       targetTab.isLoading = false;
       targetTab.awaitingInitialWebCommit = false;
-      targetTab.loadError = {
-        errorCode: error?.errno ?? -1,
-        errorDescription: error?.message || 'Navigation failed',
-        url,
-      };
+      targetTab.loadError = classifyLoadError(error?.errno ?? -1, url);
       this.#syncVisibilityAndBounds();
       this.#emitState();
     });
@@ -786,13 +1016,92 @@ class TabManager {
     return { ok: true, suppressed: this.viewsSuppressed };
   }
 
+  setZoom(direction, tabId = this.activeTabId) {
+    const tab = this.#findTab(tabId);
+    if (!tab) return { ok: false, error: 'Tab not found.' };
+    const nextZoom = getNextZoomFactor(tab.zoomFactor, direction);
+    tab.zoomFactor = nextZoom;
+
+    const wc = tab.webContentsView?.webContents;
+    if (wc && !wc.isDestroyed()) {
+      wc.setZoomFactor(nextZoom);
+    }
+
+    this.#emitState();
+    return { ok: true, zoomFactor: nextZoom };
+  }
+
+  zoomIn(tabId = this.activeTabId) {
+    return this.setZoom(1, tabId);
+  }
+
+  zoomOut(tabId = this.activeTabId) {
+    return this.setZoom(-1, tabId);
+  }
+
+  resetZoom(tabId = this.activeTabId) {
+    return this.setZoom(0, tabId);
+  }
+
+  findInPage(text, options = {}, tabId = this.activeTabId) {
+    const tab = this.#findTab(tabId);
+    if (!tab) return { ok: false, error: 'Tab not found.' };
+
+    const query = typeof text === 'string' ? text : '';
+    const forward = options?.forward !== false;
+    const findNext = Boolean(options?.findNext);
+
+    if (!query) {
+      return this.stopFindInPage(true, tab.id);
+    }
+
+    tab.findState = {
+      ...tab.findState,
+      isOpen: true,
+      query,
+    };
+
+    const wc = tab.webContentsView?.webContents;
+    if (tab.pageMode === 'web' && !tab.loadError && wc && !wc.isDestroyed()) {
+      wc.findInPage(query, { forward, findNext });
+      this.#emitState();
+      return { ok: true, mode: 'web' };
+    }
+
+    this.#emitState();
+    return { ok: false, error: 'Find in page is available on loaded web pages.' };
+  }
+
+  stopFindInPage(keepOpen = false, tabId = this.activeTabId) {
+    const tab = this.#findTab(tabId);
+    if (!tab) return { ok: false };
+
+    const wc = tab.webContentsView?.webContents;
+    if (wc && !wc.isDestroyed()) {
+      wc.stopFindInPage('clearSelection');
+    }
+
+    tab.findState = {
+      isOpen: Boolean(keepOpen),
+      query: keepOpen ? tab.findState?.query || '' : '',
+      activeMatchOrdinal: 0,
+      matches: 0,
+    };
+
+    this.#emitState();
+    return { ok: true };
+  }
+
   goHome(tabId = this.activeTabId) {
     const tab = this.#findTab(tabId);
     if (!tab) return { ok: false };
 
     const wc = tab.webContentsView?.webContents;
-    if (wc && !wc.isDestroyed() && wc.isLoading()) {
-      wc.stop();
+    if (wc && !wc.isDestroyed()) {
+      if (wc.isLoading()) wc.stop();
+      if (tab.findState?.isOpen) {
+        wc.stopFindInPage('clearSelection');
+      }
     }
 
     if (tab.pageMode !== 'home') {
@@ -811,6 +1120,7 @@ class TabManager {
     tab.title = 'STORM Home';
     tab.canGoBack = tab.timelineIndex > 0;
     tab.canGoForward = false;
+    tab.findState = { isOpen: false, query: '', activeMatchOrdinal: 0, matches: 0 };
 
     this.#syncVisibilityAndBounds();
     this.#emitState();
@@ -855,4 +1165,7 @@ class TabManager {
 
 module.exports = {
   TabManager,
+  classifyLoadError,
+  getNextZoomFactor,
+  ZOOM_STEPS,
 };
